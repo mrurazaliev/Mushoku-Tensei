@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import type RAPIER_NS from '@dimforge/rapier3d-compat';
-import { CAP, geometryFor, isRound, outlineMaterial, stoneMaterial, type Kind } from './masonry';
+import { SPARE, geometryFor, isRound, isWood, outlineMaterial, stoneMaterial, type Kind } from './masonry';
 import type { Structure } from './Ruins';
 
 type R = typeof RAPIER_NS;
 export const enum S { Intact, Loose, Gone, Mending }
 /** collision groups: (membership << 16) | filter */
-export const G = { stone: (1 << 16) | 0xffff, ground: (2 << 16) | 0xffff, frag: (4 << 16) | 0xffff, player: (8 << 16) | 0xffff, walk: (8 << 16) | 3, aim: (8 << 16) | 7 };
+export const G = { stone: (1 << 16) | 0xffff, ground: (2 << 16) | 0xffff, frag: (4 << 16) | 0xffff, mob: (16 << 16) | 0xffff, mobWalk: (16 << 16) | 3, player: (8 << 16) | 0xffff, walk: (8 << 16) | 3, aim: (8 << 16) | 23 };
 
 interface Link { b: Stone; t: 0 | 1 | 2; x0: number; x1: number; z0: number; z1: number } // 0 below, 1 side, 2 above
 export interface Stone {
@@ -22,14 +22,17 @@ export interface Stone {
 }
 export interface BlastOpts { up?: number; shatter?: number; glow?: THREE.Color; spin?: number; noShatter?: boolean }
 
+/** rubble shares one stone shader; tints make it read as timber or crystal */
+const CRYSTAL = new THREE.Color(0.4, 1.3, 1.8), tmpC = new THREE.Color();
+const rubble = (s: Stone) => (isWood(s.kind) ? s.color.clone().multiply(new THREE.Color(0.52, 0.34, 0.2)) : s.kind === 'crystal' ? s.color.clone().multiply(new THREE.Color(0.35, 0.95, 1.25)) : s.color);
 const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tq = new THREE.Quaternion(), tm = new THREE.Matrix4(), ts = new THREE.Vector3();
 
 class Batch {
   mesh: THREE.InstancedMesh; line: THREE.InstancedMesh;
   fx: THREE.InstancedBufferAttribute; glow: THREE.InstancedBufferAttribute; cut: THREE.InstancedBufferAttribute;
   free: number[] = [];
-  constructor(k: Kind, group: THREE.Group) {
-    const n = CAP[k], g = geometryFor(k);
+  constructor(k: Kind, group: THREE.Group, n: number) {
+    const g = geometryFor(k);
     this.fx = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
     this.glow = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
     this.cut = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
@@ -60,6 +63,8 @@ export interface Hooks {
   chips(p: THREE.Vector3, n: number, speed: number): void;
   motes(p: THREE.Vector3, size: THREE.Vector3, col: THREE.Color, n: number): void;
   thud(p: THREE.Vector3, power: number): void;
+  /** a moving stone struck something that is not masonry */
+  struck(collider: number, s: Stone, force: number): void;
   toppled(n: number): void;
 }
 
@@ -85,14 +90,16 @@ export class Destruction {
   private dustBudget = 0;
 
   constructor(private R: R, private world: RAPIER_NS.World, defs: Structure[], private hooks: Hooks) {
-    (Object.keys(CAP) as Kind[]).forEach((k) => (this.batches[k] = new Batch(k, this.group)));
+    const need = { ...SPARE } as Record<Kind, number>;
+    for (const d of defs) for (const q of d.stones) need[q.k]++;
+    (Object.keys(SPARE) as Kind[]).forEach((k) => (this.batches[k] = new Batch(k, this.group, Math.max(1, need[k]))));
     defs.forEach((def, si) => {
       const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), def.yaw), list: Stone[] = [];
       for (const d of def.stones) {
         const lq = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, d.ry ?? 0, d.rz ?? 0));
-        const lp = new THREE.Vector3(...d.p), p = lp.clone().applyQuaternion(yaw).add(tmp.set(def.x, 0, def.z));
+        const lp = new THREE.Vector3(...d.p), p = lp.clone().applyQuaternion(yaw).add(tmp.set(def.x, def.y ?? 0, def.z));
         const v = 0.93 + ((this.nextId * 0.618) % 1) * 0.12;
-        const s = this.make(d.k, new THREE.Vector3(...d.s), p, yaw.clone().multiply(lq), false, si, new THREE.Color(d.tint ?? '#ffffff').multiplyScalar(v), d.win ?? 0, d.moss ?? 0.8, d.taper ?? 0)!;
+        const s = this.make(d.k, new THREE.Vector3(...d.s), p, yaw.clone().multiply(lq), false, si, new THREE.Color(d.tint ?? '#ffffff').multiplyScalar(v), d.float && d.k === 'crystal' ? 1 : d.win ?? 0, d.moss ?? 0.8, d.taper ?? 0)!;
         s.lp = lp; s.arch = !!d.arch; s.crown = s.arch && Math.abs(d.rz!) < 0.95;
         list.push(s);
         this.stones.push(s);
@@ -111,7 +118,7 @@ export class Destruction {
     const { RigidBodyDesc: BD, ColliderDesc: CD, ActiveEvents } = this.R;
     const body = this.world.createRigidBody((frag ? BD.dynamic() : BD.fixed()).setTranslation(p.x, p.y, p.z).setRotation(q).setAngularDamping(0.35).setLinearDamping(0.02).setCanSleep(true));
     const k = frag ? (kind === 'box' ? 0.485 : 0.42) : 0.488;
-    const cd = (cut.lengthSq() ? this.cutHull(kind, size, cut) : null) ?? (isRound(kind) ? CD.cylinder(size.y * k, size.x * k) : kind === 'rock' ? CD.cuboid(size.x * 0.42, size.y * 0.42, size.z * 0.42) : kind === 'spire' ? CD.cone(size.y * k, size.x * 0.5) : CD.cuboid(size.x * k, size.y * k, size.z * k));
+    const cd = (cut.lengthSq() ? this.cutHull(kind, size, cut) : null) ?? (isRound(kind) ? CD.cylinder(size.y * k, size.x * k) : kind === 'rock' ? CD.cuboid(size.x * 0.42, size.y * 0.42, size.z * 0.42) : kind === 'spire' || kind === 'roof' ? CD.cone(size.y * k, size.x * 0.5) : CD.cuboid(size.x * k, size.y * k, size.z * k));
     const col = this.world.createCollider(cd.setDensity(1).setFriction(0.75).setRestitution(0.12).setCollisionGroups(frag ? G.frag : G.stone), body);
     const vol = size.x * size.y * size.z * (isRound(kind) ? 0.78 : kind === 'spire' ? 0.33 : 1);
     if (!frag) { col.setActiveEvents(ActiveEvents.CONTACT_FORCE_EVENTS); col.setContactForceEventThreshold(130); }
@@ -147,7 +154,7 @@ export class Destruction {
     const e = 0.14;
     list.forEach((s, i) => {
       const A = box[i];
-      s.grounded = !!def.loose || A.y0 < 0.12;
+      s.grounded = !!def.loose || !!def.stones[i].float || !!def.stones[i].g || A.y0 < 0.12;
       list.forEach((o, j) => {
         if (i === j) return;
         const B = box[j];
@@ -208,6 +215,7 @@ export class Destruction {
   release(s: Stone) {
     if (s.state !== S.Intact) return;
     s.state = S.Loose; s.release = 0; s.born = this.now;
+    if (s.kind === 'crystal') s.win = 0;
     s.body.setBodyType(this.R.RigidBodyType.Dynamic, true);
     this.structs[s.struct].dirty = this.now + 0.05;
     this.count(s);
@@ -227,7 +235,7 @@ export class Destruction {
   }
   private spawnFrag(kind: Kind, size: THREE.Vector3, p: THREE.Vector3, q: THREE.Quaternion, from: Stone, cut?: THREE.Vector4) {
     if (this.frags.length >= this.maxFrags) this.remove(this.frags[0]);
-    const f = this.make(kind, size, p, q, true, from.struct, from.color, 0, from.moss * 0.6, cut ? from.taper : 0, cut);
+    const f = this.make(kind, size, p, q, true, from.struct, kind.startsWith('chunk') ? rubble(from) : from.color, 0, from.moss * 0.6, cut ? from.taper : 0, cut);
     if (f) { f.glow.copy(from.glow); this.frags.push(f); }
     return f;
   }
@@ -235,6 +243,7 @@ export class Destruction {
 
   shatter(s: Stone, from: THREE.Vector3, power: number, glow?: THREE.Color) {
     if (glow) this.addGlow(s, glow, 1.6);
+    if (s.kind === 'crystal') this.addGlow(s, tmpC.copy(s.color).multiply(CRYSTAL), 1.4);
     const cell = this.maxFrags > 300 ? 0.82 : 1.05;
     const n = [s.size.x, s.size.y, s.size.z].map((v) => Math.min(3, Math.max(1, Math.round(v / cell))));
     while (n[0] * n[1] * n[2] > (this.maxFrags > 300 ? 9 : 5)) n[n.indexOf(Math.max(...n))]--;
@@ -255,13 +264,24 @@ export class Destruction {
     this.remove(s);
   }
 
+  /** Free rubble that belongs to no ruin, for golems breaking apart. */
+  debris(p: THREE.Vector3, size: number, v: THREE.Vector3, color: THREE.Color, glow?: THREE.Color) {
+    if (this.frags.length >= this.maxFrags) this.remove(this.frags[0]);
+    const k: Kind = Math.random() < 0.5 ? 'chunkA' : 'chunkB';
+    const f = this.make(k, new THREE.Vector3(size * (0.8 + Math.random() * 0.5), size * (0.7 + Math.random() * 0.4), size), p.clone(), new THREE.Quaternion().random(), true, 0, color, 0, 0.3);
+    if (!f) return;
+    if (glow) this.addGlow(f, glow);
+    f.body.setLinvel(v, true); f.body.setAngvel({ x: (Math.random() - 0.5) * 12, y: (Math.random() - 0.5) * 12, z: (Math.random() - 0.5) * 12 }, true);
+    this.frags.push(f);
+  }
+
   /** Clean cut along the plane (p, n): both halves keep the sloped face and slide apart. */
   slice(s: Stone, plane: { p: THREE.Vector3; n: THREE.Vector3 }, push: THREE.Vector3, glow: THREE.Color) {
     this.addGlow(s, glow, 0.28);
-    const sz = s.size, p = s.pos.clone(), q = s.q.clone(), kind: Kind = s.kind === 'drum' ? 'drum' : isRound(s.kind) ? 'shaft' : 'box';
+    const sz = s.size, p = s.pos.clone(), q = s.q.clone(), kind: Kind = s.kind === 'drum' || s.kind === 'log' ? s.kind : s.kind === 'stake' ? 'log' : isRound(s.kind) ? 'shaft' : 'box';
     // plane in the stone's unit space: y = y0 + ax x + az z
     const iq = q.clone().invert(), n = plane.n.clone().applyQuaternion(iq), o = plane.p.clone().sub(p).applyQuaternion(iq);
-    if (sz.y < 0.5 || (s.frag && (s.vol < 0.9 || s.cut.lengthSq() > 0)) || s.kind === 'spire' || s.kind === 'rock' || Math.abs(n.y) < 0.25) {
+    if (sz.y < 0.5 || (s.frag && (s.vol < 0.9 || s.cut.lengthSq() > 0)) || ['spire', 'rock', 'roof', 'plank', 'crystal'].includes(s.kind) || Math.abs(n.y) < 0.25) {
       if (s.vol > 0.5 && !s.frag) { this.shatter(s, plane.p, 9, glow); return; }
       this.release(s);
       this.impulse(s, push.x, push.y + 2, push.z, 5);
@@ -383,10 +403,11 @@ export class Destruction {
         const k = 0.3 * Math.min(1, o.vol / s.vol);
         this.impulse(s, v.x * k, v.y * k * 0.3, v.z * k, 2);
       }
+    if (!a !== !b) { const st = (a ?? b)!; if (st.state === S.Loose) this.hooks.struck(a ? h2 : h1, st, force); }
     const m = a?.state === S.Loose ? a : b?.state === S.Loose ? b : undefined;
     if (m && this.dustBudget > 0 && force > 260) {
       this.dustBudget--;
-      this.hooks.dust(tmp.set(m.pos.x, Math.max(0.2, m.pos.y - m.size.y * 0.4), m.pos.z), Math.min(1.5, 0.45 + force / 1400), 2);
+      this.hooks.dust(tmp.set(m.pos.x, m.pos.y - m.size.y * 0.4, m.pos.z), Math.min(1.5, 0.45 + force / 1400), 2);
       this.hooks.thud(m.pos, Math.min(1, force / 1800));
     }
   }
@@ -423,7 +444,7 @@ export class Destruction {
         const p = s.body.translation(), r = s.body.rotation();
         s.pos.set(p.x, p.y, p.z); s.q.set(r.x, r.y, r.z, r.w);
         dirty = true;
-        if (p.y < -70) { this.remove(s); return; }
+        if (p.y < -95) { this.remove(s); return; }
       } else if (s.state === S.Mending) {
         mending = true; dirty = true;
         s.mt += dt / 0.95;
@@ -435,6 +456,7 @@ export class Destruction {
         if (t >= 1) {
           s.pos.copy(s.home); s.q.copy(s.homeQ);
           s.state = S.Intact;
+          if (s.kind === 'crystal' && s.grounded) s.win = 1;
           s.body.setBodyType(this.R.RigidBodyType.Fixed, false);
           s.body.setTranslation(s.home, false); s.body.setRotation(s.homeQ, false);
           s.body.setEnabled(true);

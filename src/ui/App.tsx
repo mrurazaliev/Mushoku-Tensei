@@ -33,8 +33,8 @@ export function App() {
 }
 
 const KEYS: [string, string][] = [
-  ['W A S D', 'Move'], ['Space', 'Jump'], ['Shift', 'Dash'], ['Mouse', 'Aim'], ['Left click', 'Cast spell'],
-  ['1 to 6', 'Choose spell, again to cast'], ['Right click or Q', 'Lock on'], ['R', 'Rebuild ruins'], ['H', 'Hide controls'],
+  ['W A S D', 'Move'], ['Space', 'Jump'], ['Shift', 'Dash, hold to sprint'], ['Mouse', 'Aim'], ['Left click', 'Cast spell'],
+  ['1 to 6', 'Choose spell, again to cast'], ['Right click or Q', 'Lock on'], ['R', 'Rebuild and respawn'], ['H', 'Hide controls'],
 ];
 
 function Hud({ game }: { game: Game | null }) {
@@ -44,7 +44,7 @@ function Hud({ game }: { game: Game | null }) {
   if (h.phase === 'title') return (
     <div className="title">
       <h1>Ruinsong</h1>
-      <p>Six spells, one floating island, and {h.total} ancient stones that nobody will miss.</p>
+      <p>Six spells, one floating island, {h.total} ancient stones and {h.foes} monsters who think they own them.</p>
       <button className="enter" onClick={() => game?.start()} autoFocus>Enter the ruins</button>
       {h.touch ? <p className="touchnote">Drag on the left to move and on the right to aim.</p> : <Keys />}
     </div>
@@ -61,7 +61,8 @@ function Hud({ game }: { game: Game | null }) {
 
       <div className="tally">
         <strong>{h.felled} of {h.total} stones felled</strong>
-        <em>{h.mending ? 'The ruins are mending' : h.touch ? 'Tap Rebuild to restore the ruins' : 'Press R to rebuild ruins'}</em>
+        <strong>{h.slain} of {h.foes} monsters defeated</strong>
+        <em>{h.mending ? 'The ruins are mending' : h.touch ? 'Tap Rebuild to restore everything' : 'Press R to rebuild ruins and revive monsters'}</em>
       </div>
 
       {h.combo > 2 && (
@@ -104,7 +105,7 @@ function Hud({ game }: { game: Game | null }) {
         <div className="touch">
           <button className="big" onTouchStart={() => { if (game) game.input.cast = true; }}>Cast</button>
           <button onTouchStart={() => { if (game) game.input.jump = true; }}>Jump</button>
-          <button onTouchStart={() => { if (game) game.input.dash = true; }}>Dash</button>
+          <button onTouchStart={() => { if (game) game.input.dash = game.input.sprint = true; }}>Dash</button>
           <button onTouchStart={() => { if (game) game.input.focusTap = true; }}>Lock</button>
           <button onTouchStart={() => { if (game) game.input.rebuild = true; }}>Rebuild</button>
         </div>

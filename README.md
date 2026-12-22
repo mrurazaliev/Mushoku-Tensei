@@ -1,6 +1,6 @@
 # Ruinsong
 
-A single-player destruction sandbox: a mage in a long blue coat, a ruined castle on a floating island, six spells and 650 breakable stones.
+A single-player destruction sandbox: a mage in a long blue coat, a floating island with four landmarks, six spells, 1352 breakable stones and 21 monsters.
 Three.js, React, TypeScript, Rapier physics, Vite. Every texture, model, sound and effect is generated in code.
 
 ## Run
@@ -13,22 +13,29 @@ npm run dev       # development server
 npm run build     # type-check, then write one self-contained dist/index.html
 npm run preview   # serve the build
 npm run smoke     # headless check of all spells and rebuild (needs `playwright` resolvable, see below)
+npm run check     # every headless check, two browsers at a time
 ```
 
-`scripts/smoke.mjs` drives the built game in Chromium. Playwright isn't a dependency; use a global install with
-`NODE_PATH=$(npm root -g) npm run smoke`. `scripts/smoke-all.sh` runs the same checks in three browsers at once.
-Add `--shots` to save screenshots to `shots/`. `scripts/mend.mjs` checks that rebuilding mid-collapse restores every stone.
+The checks drive the built game in Chromium. Playwright isn't a dependency; use a global install with
+`NODE_PATH=$(npm root -g) npm run check`.
+
+| Script | Checks |
+| --- | --- |
+| `smoke.mjs [1 2 …] [--shots]` | each spell fells stones and wounds monsters; R restores both |
+| `foes.mjs roam`, `foes.mjs fight` | untouched ruins stand, packs stay on the island, attacks are announced and never stunlock |
+| `walk.mjs` | the hero can run every road between landmarks, both ways |
+| `mend.mjs` | rebuilding mid-collapse restores every stone |
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
 | W A S D, mouse | Move, aim |
-| Space, Shift | Jump, dash |
+| Space, Shift | Jump, dash (keep holding Shift to sprint) |
 | 1 to 6, wheel, or the spell bar | Choose a spell (press its key again to cast) |
 | Left click | Cast |
-| Right click or Q | Lock on to a ruin |
-| R | Rebuild the ruins |
+| Right click or Q | Lock on to a monster or ruin |
+| R | Rebuild the ruins and bring back every monster |
 | G, M, H | Graphics quality, sound, controls panel |
 
 Touch devices get a drag-to-move, drag-to-aim layout with buttons. If a page blocks mouse capture, the game falls back
@@ -40,14 +47,16 @@ to steering with the visible cursor, turning when it nears an edge.
 src/
   main.tsx                entry
   game/   Game.ts         loop, camera, aim, lock-on, resources, adaptive resolution
-          Player.ts       kinematic character: run, jump, dash
+          Player.ts       kinematic character: run, jump, dash, sprint, being shoved
           Input.ts        keyboard, pointer lock and fallback, touch
           audio.ts        synthesised sound effects
   world/  Ruins.ts        ruin blueprints (add structures here)
           masonry.ts      carved stone shapes, chipping, stone shader, outlines
           Destruction.ts  stones, support solver, shatter / slice / dissolve, rebuild
-          Terrain.ts      island mesh, painted ground shader, scorch map
+          Terrain.ts      hills, canyon, roads and landmarks; painted ground shader, scorch map
           Foliage.ts      grass, wildflowers, trees, shrubs, mountains, distant islands
+  monsters/ sculpts.ts    ogre, demon, golem and Fenrir, sculpted on one 13-bone rig
+          Monsters.ts     stats, packs, behaviour, ragdolls, health bars (tune here)
   spells/ spells.ts       the six spells: cost, cooldown, behaviour (tune here)
   vfx/    Particles.ts    GPU particles
           Effects.ts      sigils, golden seals, judgment columns, bolts, orbs, katana cuts, shockwaves
@@ -68,3 +77,11 @@ src/
 - Katana cuts split each stone along the actual blade plane, with wedge colliders to match.
 - While the ruins rebuild, support checks wait until every stone is home.
 - Rubble has a fixed budget (420 pieces in High, 170 in Performance). Old pieces sink away first.
+
+## How monsters work
+
+- Packs live at each landmark (`ROSTER` in `Monsters.ts`), roam near home, give chase, and turn back beyond 46 m.
+- Every attack is announced: a red circle on the ground for blows and pounces, a gathering orb for demons. At most two monsters
+  attack at once, and a hit shoves the hero and costs 8 MP, followed by 1.7 s of immunity. It never interrupts casting.
+- A strong enough hit turns the monster into a free physics body until it lands and gets up. Falling stones hurt monsters,
+  and hurled monsters knock stones loose.

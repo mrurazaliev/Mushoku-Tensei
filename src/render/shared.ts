@@ -3,8 +3,8 @@ import * as THREE from 'three';
 /** Uniforms shared by every world material. Mutate `.value`, never replace the wrapper. */
 export const SUN = new THREE.Vector3(-0.70, 0.62, 0.36).normalize();
 
-export const SCORCH_RES = 256;
-export const SCORCH_SPAN = 128; // metres covered by the scorch map
+export const SCORCH_RES = 480;
+export const SCORCH_SPAN = 240; // metres covered by the scorch map
 const scorchData = new Uint8Array(SCORCH_RES * SCORCH_RES * 4);
 export const scorchTex = new THREE.DataTexture(scorchData, SCORCH_RES, SCORCH_RES);
 scorchTex.magFilter = scorchTex.minFilter = THREE.LinearFilter;
@@ -14,6 +14,10 @@ export const U = {
   uTime: { value: 0 },
   uSun: { value: SUN },
   uScorch: { value: scorchTex },
+  /** baked land: height, road distance, grass cover, openness */
+  uMap: { value: null as THREE.Texture | null },
+  /** centre of the grass carpet that follows the camera */
+  uGrass: { value: new THREE.Vector2() },
   uPlayer: { value: new THREE.Vector3() },
   /** xyz = centre, w = age-faded strength. Bends grass around blasts. */
   uPush: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(0, -999, 0, 0)) },
@@ -37,13 +41,17 @@ float vn3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
 float fbm2(vec2 p){return vn2(p)*.55+vn2(p*2.1+7.)*.28+vn2(p*4.3+3.)*.17;}
 `;
 
-/** Aerial perspective: distance tints toward the horizon, warmer near the sun. */
+/** Aerial perspective plus a low mist that pools in hollows; warmer toward the sun. */
 export const AERIAL = /* glsl */ `
 vec3 aerial(vec3 col, vec3 wp){
   vec3 v=wp-cameraPosition; float d=length(v); vec3 dir=v/max(d,.001);
   float s=pow(max(dot(dir,uSun),0.),5.);
-  vec3 f=mix(${glc('#b3c8d8')},${glc('#efe2c6')},s);
-  float a=1.-exp(-max(d-14.,0.)*.0021);
-  return mix(col,f,a*.94);
+  vec3 f=mix(${glc('#aac4da')},${glc('#f1e2c2')},s);
+  float a=1.-exp(-max(d-16.,0.)*.0024);
+  // height fog, integrated along the view ray: exp(-y/H)
+  float k=dir.y*.16; float hd=exp(-clamp(cameraPosition.y+2.,-20.,60.)*.16)*(abs(k)>1e-3?(1.-exp(-clamp(k*d,-8.,60.)))/k:d);
+  float m=1.-exp(-max(hd-3.,0.)*.0085);
+  col=mix(col,mix(${glc('#c3d3dc')},${glc('#f7e6c4')},s),m*.55*smoothstep(10.,40.,d));
+  return mix(col,f,min(a,.90));
 }
 `;

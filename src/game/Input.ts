@@ -4,7 +4,10 @@ import { setHud } from '../ui/store';
 export class Input {
   keys = new Set<string>();
   dx = 0; dy = 0;
-  jump = false; dash = false; cast = false; focusTap = false; rebuild = false;
+  jump = false; dash = false;
+  /** touch: keeps running after a dash until the stick is released */
+  sprint = false;
+  cast = false; focusTap = false; rebuild = false;
   select = -1; wheel = 0;
   stick = { x: 0, y: 0 };
   locked = false; lockFailed = false; active = false;
@@ -81,7 +84,7 @@ export class Input {
         if (t.identifier === look) { this.dx += (t.clientX - lx) * 2.4; this.dy += (t.clientY - ly) * 2.4; lx = t.clientX; ly = t.clientY; }
       }
     }, { passive: false });
-    const up = (e: TouchEvent) => { for (const t of Array.from(e.changedTouches)) { if (t.identifier === move) { move = -1; this.stick.x = this.stick.y = 0; } if (t.identifier === look) look = -1; } };
+    const up = (e: TouchEvent) => { for (const t of Array.from(e.changedTouches)) { if (t.identifier === move) { move = -1; this.sprint = false; this.stick.x = this.stick.y = 0; } if (t.identifier === look) look = -1; } };
     el.addEventListener('touchend', up); el.addEventListener('touchcancel', up);
   }
   endFrame() { this.dx = this.dy = this.wheel = 0; this.jump = this.dash = this.cast = this.focusTap = this.rebuild = false; this.select = -1; }

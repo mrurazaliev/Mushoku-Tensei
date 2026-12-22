@@ -15,7 +15,7 @@ const DUST = K(0.86, 0.78, 0.68), ASH = K(0.34, 0.27, 0.33), CHIP = K(0.62, 0.55
 
 /** Shared impact language: flash, ring, dome, cel smoke, chips, grass push, shake. */
 function impact(g: Game, p: THREE.Vector3, r: number, col: THREE.Color, smoke: THREE.Color, power: number) {
-  const low = V(p.x, Math.max(0.15, g.groundY(p) + 0.12), p.z), near = p.y - low.y < r * 0.8;
+  const low = V(p.x, Math.max(-9, g.groundY(p) + 0.12), p.z), near = p.y - low.y < r * 0.8;
   g.fx.flare(p, r * 1.7, col, 0.22);
   g.fx.dome(p, r * 1.05, col, 0.42);
   if (near) g.fx.ring(low, r * 1.9, col, 0.6);
@@ -45,11 +45,11 @@ export const SPELLS: SpellDef[] = [
         if (hit || t > 2.6) {
           const c = hit ?? p;
           orb.end(0.02); halo.end(0.1);
-          g.dest.blast(c, 4.6, 17, { up: 0.45, glow: FIRE });
+          g.blast(c, 4.6, 17, 62, { up: 0.45, glow: FIRE });
           impact(g, c, 4.2, FIRE, ASH, 0.8);
           g.parts.glow({ p: c, n: 40, color: EMBER, color2: FIRE, speed: 9, up: 7, grav: -7, drag: 0.8, life: 1.5, size: 0.1 });
           g.parts.smoke({ p: c, n: 7, color: K(1.5, 0.62, 0.2), speed: 7, up: 3, life: 0.45, size: 0.95 });
-          if (c.y < 3) g.scorch.paint(c.x, c.z, 3.4, 0.95, 1, 0);
+          if (c.y - g.groundY(c) < 3) g.scorch.paint(c.x, c.z, 3.4, 0.95, 1, 0);
           g.sfx.play('boom', 0.7); g.hitstop(0.045);
           return false;
         }
@@ -82,11 +82,13 @@ export const SPELLS: SpellDef[] = [
           if (!last) {
             const a = n * 2.4 + Math.random(), r = 1.5 + Math.random() * 5.5, w = V(c.x + Math.cos(a) * r, 0, c.z + Math.sin(a) * r);
             q = g.castDown(w.x, w.z, sky.y - 1) ?? w;
+            const prey = g.mobs.all.filter((m) => m.alive && Math.hypot(m.pos.x - c.x, m.pos.z - c.z) < 9); // lightning finds the living first
+            if (prey.length && n % 2) q = prey[(n >> 1) % prey.length].center().add(V(0, 0.8, 0));
           } else q = g.castDown(c.x, c.z, sky.y - 1) ?? c;
           const from = V(sky.x + (q.x - sky.x) * 0.45, sky.y, sky.z + (q.z - sky.z) * 0.45), w = last ? 0.95 : 0.42;
           g.fx.bolt(from, q, w, STORM, last ? 0.42 : 0.26, g.camera.position, last ? 0.8 : 1);
           for (let i = 0; i < (last ? 5 : 2); i++) { const m = from.clone().lerp(q, 0.25 + Math.random() * 0.5); g.fx.bolt(m, m.clone().add(V((Math.random() - 0.5) * 9, -3 - Math.random() * 5, (Math.random() - 0.5) * 9)), w * 0.35, STORM, 0.2, g.camera.position, 1.5); }
-          g.dest.blast(q.clone().add(V(0, -1, 0)), last ? 7.5 : 4, last ? 24 : 17, { up: 1.5, glow: STORM, spin: 10 });
+          g.blast(q.clone().add(V(0, -1, 0)), last ? 7.5 : 4, last ? 24 : 9, last ? 120 : 34, { up: 1.5, glow: STORM, spin: 10 });
           impact(g, q, last ? 6 : 3.4, STORM, DUST, last ? 1.25 : 0.6);
           g.flash(last ? 0.55 : 0.2, K(0.85, 0.92, 1)); g.sfx.play('thunder'); g.hitstop(last ? 0.09 : 0.025);
           g.scorch.paint(q.x, q.z, last ? 4 : 1.9, 0.8, 0.7, 1);
@@ -105,7 +107,7 @@ export const SPELLS: SpellDef[] = [
       const a = g.fx.spawn('orb', RED, 0), b = g.fx.spawn('orb', BLUE, 0), ha = g.fx.spawn('halo', RED, 0), hb = g.fx.spawn('halo', BLUE, 0);
       const c = V(), s = V(), d = V(), pa = V(), pb = V();
       let t = 0, phase = 0, orb: Handle, halo: Handle, life = 0;
-      const start = V(), seen = new Set<Stone>();
+      const start = V(), seen = new Set<Stone>(), torn = new Set<object>();
       const place = () => {
         d.copy(g.aim.point).sub(g.chest()).normalize();
         c.copy(g.chest()).addScaledVector(d, 2.1).add(V(0, 0.55, 0)); s.crossVectors(d, UP).normalize();
@@ -130,7 +132,7 @@ export const SPELLS: SpellDef[] = [
             for (const h of [a, b, ha, hb]) h.end(0.05);
             orb = g.fx.spawn('void', VIOLET, 0); halo = g.fx.spawn('halo', VIOLET, 0);
             start.copy(c); d.copy(g.aim.point).sub(c).normalize();
-            if (d.y < 0 && c.y < 6) d.setY(Math.max(d.y, -0.035)).normalize(); // hug the earth, don't dive into it
+            if (d.y < 0 && c.y - g.groundY(c) < 6) d.setY(Math.max(d.y, -0.035)).normalize(); // hug the earth, don't dive into it
             g.invert(0.09); g.flash(0.35, K(0.9, 0.8, 1)); g.hitstop(0.13); g.trauma(0.6); g.speed(1, 0.7); g.sfx.play('void');
             g.fx.flare(c, 9, VIOLET, 0.4); g.ripple(c, 1.2);
           }
@@ -152,6 +154,11 @@ export const SPELLS: SpellDef[] = [
           g.dest.impulse(st, q.x * f + d.x * f * 0.55, q.y * f + 7 * pw, q.z * f + d.z * f * 0.55, 1.2);
           g.dest.addGlow(st, VIOLET, 0.35);
         });
+        // the living are dragged in and unmade; the largest survive a single touch, barely
+        g.mobs.drag(c, 8.5, (m, gap) => {
+          if (gap < R + 0.2) { if (!torn.has(m)) { torn.add(m); g.mobs.hurt(m, 330, d.clone().multiplyScalar(13).add(V(0, 6, 0)), VIOLET); } return; }
+          m.push.addScaledVector(V(c.x - m.pos.x, 0, c.z - m.pos.z).normalize(), 34 * dt);
+        });
         g.parts.converge(c, 6, 150 * dt, VIOLET, 0.22, 0.13);
         g.parts.glow({ p: c, n: 130 * dt, color: RED, color2: BLUE, speed: 7, spread: R, life: 0.8, size: 0.14, type: 1, drag: 2 });
         if (gy > -20 && c.y - gy < 4) {
@@ -163,7 +170,7 @@ export const SPELLS: SpellDef[] = [
         g.trauma(dt * 1.1);
         if (life > 1.65) {
           orb.end(0.05); halo.end(0.3);
-          g.dest.blast(c, 11, 30, { up: 0.5, glow: VIOLET, spin: 12 });
+          g.blast(c, 11, 30, 190, { up: 0.5, glow: VIOLET, spin: 12 });
           impact(g, c, 9, VIOLET, DUST, 1.5); g.fx.dome(c, 14, BLUE, 0.7); g.fx.dome(c, 11, RED, 0.6);
           g.flash(0.25, K(0.9, 0.8, 1)); g.sfx.play('boom', 1.3); g.hitstop(0.08); g.trauma(0.5);
           return false;
@@ -177,7 +184,7 @@ export const SPELLS: SpellDef[] = [
     name: 'Disintegration', hint: 'Sacred Golden Judgment: Catastrophic Annihilation Beam', mp: 28, cd: 4.6, color: '#ffc93c',
     cast(g) {
       const CHARGE = 0.95, HOLD = 1.35, END = CHARGE + 0.2 + HOLD;
-      const hit = g.aim.point.clone(), gy = Math.max(g.groundY(hit), -4), low = V(hit.x, gy + 0.14, hit.z), c = V(hit.x, Math.max(hit.y, gy + 1.6), hit.z);
+      const hit = g.aim.point.clone(), gy = Math.max(g.groundY(hit), -10), low = V(hit.x, gy + 0.14, hit.z), c = V(hit.x, Math.max(hit.y, gy + 1.6), hit.z);
       const view = g.flatAim(), right = V(-view.z, 0, view.x), Z = V(0, 0, 1);
       // the formation is sized by how far away the target is, so it always fills the sky without leaving the frame
       const far = Math.hypot(hit.x - g.camera.position.x, hit.z - g.camera.position.z), k = THREE.MathUtils.clamp(far / 25, 0.55, 1.4), wide = Math.min(1, g.camera.aspect / 1.6);
@@ -229,14 +236,15 @@ export const SPELLS: SpellDef[] = [
             g.fx.ring(land, R.w * 5.5, LIT, 0.6); g.fx.flare(V(land.x, gy + 1, land.z), R.w * 3, LIT, 0.3); g.push(land, 1);
             g.scorch.paint(land.x, land.z, R.w * 1.9, 1, 1, 0); g.fx.light(V(land.x, gy + 3, land.z).addScaledVector(view, -2), LIT, R.i ? 45 : 110, 1.7);
             if (!R.i) {
-              g.dest.blast(V(low.x, gy + 1.2, low.z), 11, 30, { up: 0.95, glow: LIT, spin: 11 }); impact(g, V(low.x, gy + 1, low.z).addScaledVector(view, -4 * k), 5.6, LIT, dust, 1.7);
+              g.blast(V(low.x, gy + 1.2, low.z), 11, 30, 230, { up: 0.95, glow: LIT, spin: 11 }); impact(g, V(low.x, gy + 1, low.z).addScaledVector(view, -4 * k), 5.6, LIT, dust, 1.7);
               g.fx.ring(land, 24, LIT, 0.95); g.fx.dome(land, 7, AMBER, 0.45); burst(16, 17, 1.35);
               g.hitstop(0.09); g.trauma(0.6); g.sfx.play('boom', 1.35);
-            } else { g.dest.blast(V(land.x, gy + 1, land.z), 6.5, 21, { up: 0.8, glow: LIT }); g.trauma(0.2); }
+            } else { g.blast(V(land.x, gy + 1, land.z), 6.5, 15, 90, { up: 0.8, glow: LIT }); g.trauma(0.2); }
           }
           // collars of light slide down the big columns and pulse out along the ground
           R.ringT -= dt;
           if (R.ringT <= 0) { R.ringT = R.i ? 0.34 : 0.2; g.fx.ring(V(R.q.x, gy + 0.2, R.q.z), R.w * (R.i ? 4 : 6.5), R.i ? AMBER : LIT, 0.5); }
+          g.mobs.drag(q.copy(R.p).addScaledVector(R.d, R.len - 1.2), R.w + 0.8, (m) => { m.u.uHit.value = 0.6; g.mobs.hurt(m, 150 * dt, V(), LIT); });
           // anything inside a column burns away; a few big stones burst into chunks first
           let budget = 5;
           for (const list of [g.dest.stones, g.dest.frags]) for (const st of list.slice()) {
@@ -258,10 +266,10 @@ export const SPELLS: SpellDef[] = [
         }
         if (t > CHARGE) g.trauma(dt * 1.5);
         // second heave once every column is down: the rest of the cluster lets go
-        if (!second && t > CHARGE + 0.62) { second = true; const p = V(low.x, gy + 2.5, low.z); g.dest.blast(p, 19, 27, { up: 0.8, glow: LIT, spin: 10 }); g.fx.ring(low, 30, AMBER, 1.0); burst(14, 21, 1.5); g.trauma(0.45); g.sfx.play('boom', 0.9); g.ripple(p, 1.1); }
+        if (!second && t > CHARGE + 0.62) { second = true; const p = V(low.x, gy + 2.5, low.z); g.blast(p, 19, 27, 130, { up: 0.8, glow: LIT, spin: 10 }); g.fx.ring(low, 30, AMBER, 1.0); burst(14, 21, 1.5); g.trauma(0.45); g.sfx.play('boom', 0.9); g.ripple(p, 1.1); }
         if (t < END) return true;
         const p = V(low.x, gy + 2, low.z);
-        g.dest.blast(p, 8, 15, { up: 0.9, glow: LIT }); g.fx.flare(p, 11, LIT, 0.35); g.fx.ring(low, 20, LIT, 0.8);
+        g.blast(p, 8, 15, 80, { up: 0.9, glow: LIT }); g.fx.flare(p, 11, LIT, 0.35); g.fx.ring(low, 20, LIT, 0.8);
         g.parts.glow({ p, n: 170, color: LIT, color2: AMBER, spread: 4, speed: 8, up: 9, grav: -4, drag: 0.9, life: 2.6, size: 0.11 });
         g.flash(0.2, K(1, 0.93, 0.72)); g.trauma(0.3);
         for (const R of rays) { for (const h of [R.col, R.aura, R.helix]) h?.end(0.06); R.halo?.end(0.3); R.seals.forEach((h, j) => h.end(0.35 + R.i * 0.04 + j * 0.05)); }
@@ -292,7 +300,7 @@ export const SPELLS: SpellDef[] = [
   {
     name: 'Ruin Nova', hint: 'Falling Star: Island-Shaking Impact', mp: 55, cd: 12, color: '#ffd76a',
     cast(g) {
-      const c = g.aim.point.clone(); c.y = Math.max(g.groundY(c), -2) + 0.12;
+      const c = g.aim.point.clone(); c.y = Math.max(g.groundY(c), -10) + 0.12;
       const FALL = 1.75, from = c.clone().add(V(-38, 62, -30)), R = 11;
       g.pose(1.1, 5); g.sfx.play('meteor'); g.dimTo(0.42, FALL + 0.1);
       g.fx.sigil(c, R, STAR, FALL + 0.25); g.fx.sigil(c.clone().add(V(0, 0.5, 0)), R * 0.55, GOLD, FALL + 0.2);
@@ -320,7 +328,7 @@ export const SPELLS: SpellDef[] = [
         if (k >= 1) {
           rock.end(0.03); halo.end(0.2);
           const e = c.clone().add(V(0, 0.8, 0));
-          g.dest.blast(e, R + 3, 36, { up: 0.55, glow: K(3, 1.4, 0.8), spin: 14 });
+          g.blast(e, R + 4, 36, 400, { up: 0.55, glow: K(3, 1.4, 0.8), spin: 14 });
           impact(g, e, R, GOLD, DUST, 1.9); g.fx.dome(e, R * 1.6, STAR, 0.8); g.fx.ring(c, R * 2.6, STAR, 0.95);
           for (let i = 0; i < 16; i++) { const a = (i / 16) * 6.28; g.parts.smoke({ p: V(c.x + Math.cos(a) * 3, c.y + 0.5, c.z + Math.sin(a) * 3), n: 3, color: DUST, v: V(Math.cos(a) * 20, 1.5, Math.sin(a) * 20), speed: 3, life: 1.6, size: 1.5, drag: 2.2 }); }
           g.scorch.paint(c.x, c.z, R * 0.85, 1, 1, 0); g.invert(0.06); g.flash(0.6, K(1, 0.95, 0.85)); g.hitstop(0.16); g.trauma(1); g.speed(1, 0.4); g.sfx.play('boom', 1.5);
@@ -337,7 +345,7 @@ function shear(g: Game, [, roll, W, lift, reach]: number[], i: number) {
   const d = g.aim.point.clone().sub(g.chest()); d.y = THREE.MathUtils.clamp(d.y / Math.max(1, Math.hypot(d.x, d.z)), -0.05, 0.3) * Math.hypot(d.x, d.z); d.normalize();
   const s = V().crossVectors(d, UP).normalize(), up = V().crossVectors(s, d).normalize();
   const ax = s.clone().multiplyScalar(Math.cos(roll)).addScaledVector(up, Math.sin(roll)), nn = V().crossVectors(ax, d).normalize();
-  const o = g.chest().add(V(0, lift - 0.1, 0)), p = o.clone(), last = i === 3, seen = new Set<Stone>(), rel = V();
+  const o = g.chest().add(V(0, lift - 0.1, 0)), p = o.clone(), last = i === 3, seen = new Set<Stone>(), cutM = new Set<object>(), rel = V();
   const show = o.clone().addScaledVector(d, last ? 6.5 : 5.5), dir = i % 2 ? ax.clone().negate() : ax;
   g.fx.cut(show, dir, nn, W * 2.1, last ? 0.55 : 0.42, BLOOD, last ? 0.5 : 0.4);
   g.fx.cut(show.clone().addScaledVector(nn, 0.5).addScaledVector(d, 0.6), dir, nn, W * 1.5, 0.045, BLOOD, 0.3, 0); // hairline echo
@@ -364,6 +372,15 @@ function shear(g: Game, [, roll, W, lift, reach]: number[], i: number) {
       g.dest.slice(st, { p: at, n: nn }, V(ax.x * sl + d.x * 2.6, ax.y * sl * 0.4, ax.z * sl + d.z * 2.6), BLOOD);
       if (marks < 7 && !st.frag) { marks++; g.fx.cut(at.addScaledVector(d, -Math.max(st.size.x, st.size.z) * 0.75), dir, nn, 3.4, 0.05, BLOOD, 0.26, 0); g.parts.glow({ p: at, n: 5, color: BLOOD, color2: EMBER, v: dir.clone().multiplyScalar(12), speed: 5, type: 1, life: 0.28, size: 0.1 }); }
     });
+    for (const m of g.mobs.all) {
+      if (!m.alive || cutM.has(m)) continue;
+      m.center(rel).sub(o); const f = rel.dot(d);
+      if (f < z0 - 1.5 || f < -1 || f > z + m.s.r || Math.abs(rel.dot(ax)) > W + m.s.r || Math.abs(rel.dot(nn)) > m.cy * 1.5 + 0.4) continue;
+      cutM.add(m); cuts++;
+      const at = m.center();
+      g.mobs.hurt(m, last ? 95 : 58, d.clone().multiplyScalar(last ? 15 : 5).addScaledVector(ax, (i % 2 ? -1 : 1) * 4).add(V(0, last ? 6 : 1.5, 0)), BLOOD);
+      g.fx.cut(at, dir, nn, m.cy * 3.4, 0.09, BLOOD, 0.24, 0); g.parts.glow({ p: at, n: 16, color: BLOOD, color2: EMBER, v: dir.clone().multiplyScalar(14), speed: 6, type: 1, life: 0.32, size: 0.13 });
+    }
     if (cuts) { g.hitstop(0.02); g.trauma(0.06); }
     return z < reach && t < 1;
   });

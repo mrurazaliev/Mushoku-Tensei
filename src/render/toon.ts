@@ -46,7 +46,7 @@ export function toon(params: THREE.MeshToonMaterialParameters, h: ToonHooks) {
   m.customProgramCacheKey = () => 'toon:' + h.key;
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, U, h.uniforms);
-    const decl = `uniform float uTime; uniform vec3 uSun; uniform sampler2D uScorch; uniform vec3 uPlayer; uniform vec4 uPush[4];
+    const decl = `uniform float uTime; uniform vec3 uSun; uniform sampler2D uScorch; uniform sampler2D uMap; uniform vec2 uGrass; uniform vec3 uPlayer; uniform vec4 uPush[4];
 varying vec3 vWp; varying vec3 vOn; varying vec3 vOp;`;
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\n${decl}\n${NOISE}\n${h.vPars ?? ''}`)
