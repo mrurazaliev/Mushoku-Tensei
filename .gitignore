@@ -5,3 +5,8 @@ shots/
 *.log
 .env*
 .DS_Store
+
+project.local.yaml
+.claude/settings.local.json
+production/session-logs/
+production/session-state/
