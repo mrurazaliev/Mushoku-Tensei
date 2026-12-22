@@ -10,10 +10,10 @@
 
 ## Engine & Language
 
-- **Engine**: [TO BE CONFIGURED — run /setup-engine]
-- **Language**: [TO BE CONFIGURED]
-- **Rendering**: [TO BE CONFIGURED]
-- **Physics**: [TO BE CONFIGURED]
+- **Engine**: Web (Vite 8.4.5, three.js ^0.188.0)
+- **Language**: TypeScript
+- **Rendering**: see package.json (three.js)
+- **Physics**: see package.json
 
 ## Input & Platform
 
@@ -29,12 +29,12 @@
 
 ## Naming Conventions
 
-- **Classes**: [TO BE CONFIGURED]
-- **Variables**: [TO BE CONFIGURED]
-- **Signals/Events**: [TO BE CONFIGURED]
-- **Files**: [TO BE CONFIGURED]
-- **Scenes/Prefabs**: [TO BE CONFIGURED]
-- **Constants**: [TO BE CONFIGURED]
+- **Classes**: PascalCase (`GameHook`)
+- **Variables**: camelCase (`newState()`)
+- **Signals/Events**: `on<Event>` handlers
+- **Files**: kebab-case (`rules.ts`)
+- **Scenes/Prefabs**: snake_case
+- **Constants**: SCREAMING_SNAKE (`STEP`)
 
 ## Performance Budgets
 
