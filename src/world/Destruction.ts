@@ -26,6 +26,10 @@ export interface BlastOpts { up?: number; shatter?: number; glow?: THREE.Color; 
 const CRYSTAL = new THREE.Color(0.4, 1.3, 1.8), tmpC = new THREE.Color();
 const rubble = (s: Stone) => (isWood(s.kind) ? s.color.clone().multiply(new THREE.Color(0.52, 0.34, 0.2)) : s.kind === 'crystal' ? s.color.clone().multiply(new THREE.Color(0.35, 0.95, 1.25)) : s.color);
 const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tq = new THREE.Quaternion(), tm = new THREE.Matrix4(), ts = new THREE.Vector3();
+/** Retiring rubble: dissolve rate (0.9 / rate ≈ 0.6 s to vanish) and how fast a resting piece settles into the ground, m/s. */
+const RETIRE = { rate: 1.5, sink: 0.5, resting: 1.4 };
+/** Rubble at least this long (m) can hide the hero, so the camera keeps clear of it. */
+const VIEW_BLOCKER = 1.2;
 
 class Batch {
   mesh: THREE.InstancedMesh; line: THREE.InstancedMesh;
@@ -76,6 +80,8 @@ export class Destruction {
   group = new THREE.Group();
   stones: Stone[] = [];
   frags: Stone[] = [];
+  /** Rubble pushed out of the budget: out of the physics world, still drawn while it sinks and dissolves. */
+  retiring: Stone[] = [];
   structs: { def: Structure; stones: Stone[]; dirty: number; total: number }[] = [];
   total = 0;
   felled = 0;
@@ -88,6 +94,7 @@ export class Destruction {
   private now = 0;
   private releases: Stone[] = [];
   private dustBudget = 0;
+  private drift = new Map<Stone, { v: THREE.Vector3; w: THREE.Vector3 }>();
 
   constructor(private R: R, private world: RAPIER_NS.World, defs: Structure[], private hooks: Hooks) {
     const need = { ...SPARE } as Record<Kind, number>;
@@ -233,9 +240,59 @@ export class Destruction {
       if (i >= 0) this.frags.splice(i, 1);
     } else s.body.setEnabled(false);
   }
+  /**
+   * Makes room for one more piece of rubble: the oldest piece leaves the physics world at once, so the
+   * budget holds, but keeps drifting, settles into the ground and dissolves instead of vanishing.
+   */
+  private retire(f: Stone) {
+    const v = f.body.linvel(), w = f.body.angvel();
+    this.byCol.delete(f.col.handle);
+    this.world.removeRigidBody(f.body);
+    const i = this.frags.indexOf(f);
+    if (i >= 0) this.frags.splice(i, 1);
+    f.state = S.Gone; f.release = 0;
+    f.dissRate = Math.max(f.dissRate, RETIRE.rate);
+    this.drift.set(f, { v: new THREE.Vector3(v.x, v.y, v.z), w: new THREE.Vector3(w.x, w.y, w.z) });
+    this.retiring.push(f);
+  }
+  /** Frees a draw slot of this kind by finishing the most-dissolved retiring piece; false if none is fading. */
+  private reclaim(kind: Kind) {
+    let best = -1;
+    this.retiring.forEach((f, i) => { if (f.kind === kind && (best < 0 || f.diss > this.retiring[best].diss)) best = i; });
+    if (best < 0) return false;
+    this.finish(best);
+    return true;
+  }
+  private finish(i: number) {
+    const f = this.retiring[i];
+    this.write(f, 0);
+    this.batches[f.kind].free.push(f.slot);
+    this.retiring.splice(i, 1);
+    this.drift.delete(f);
+  }
+  private stepRetiring(dt: number) {
+    const gy = this.world.gravity.y;
+    for (let i = this.retiring.length - 1; i >= 0; i--) {
+      const f = this.retiring[i], m = this.drift.get(f)!;
+      f.diss += f.dissRate * dt;
+      if (f.diss >= 0.9) { this.finish(i); continue; }
+      // a piece still in flight keeps its arc; a resting one sinks into the earth as it dissolves
+      if (m.v.lengthSq() > RETIRE.resting * RETIRE.resting) { m.v.y += gy * dt; f.pos.addScaledVector(m.v, dt); } else f.pos.y -= RETIRE.sink * dt;
+      const a = m.w.length() * dt;
+      if (a > 1e-5) f.q.premultiply(tq.setFromAxisAngle(tmp.copy(m.w).normalize(), a));
+      if (f.glow.r + f.glow.g + f.glow.b > 0.02) f.glow.multiplyScalar(Math.exp(-dt * 1.5)); else f.glow.setRGB(0, 0, 0);
+      this.write(f, 1);
+    }
+  }
+  /** Camera filter: masonry, earth and rubble big enough to hide the hero block the view; small chunks pass. */
+  blocksView(c: RAPIER_NS.Collider) {
+    const s = this.byCol.get(c.handle);
+    return !s || !s.frag || Math.max(s.size.x, s.size.y, s.size.z) >= VIEW_BLOCKER;
+  }
   private spawnFrag(kind: Kind, size: THREE.Vector3, p: THREE.Vector3, q: THREE.Quaternion, from: Stone, cut?: THREE.Vector4) {
-    if (this.frags.length >= this.maxFrags) this.remove(this.frags[0]);
-    const f = this.make(kind, size, p, q, true, from.struct, kind.startsWith('chunk') ? rubble(from) : from.color, 0, from.moss * 0.6, cut ? from.taper : 0, cut);
+    if (this.frags.length >= this.maxFrags) this.retire(this.frags[0]);
+    const mk = () => this.make(kind, size, p, q, true, from.struct, kind.startsWith('chunk') ? rubble(from) : from.color, 0, from.moss * 0.6, cut ? from.taper : 0, cut);
+    const f = mk() ?? (this.reclaim(kind) ? mk() : null);
     if (f) { f.glow.copy(from.glow); this.frags.push(f); }
     return f;
   }
@@ -266,9 +323,10 @@ export class Destruction {
 
   /** Free rubble that belongs to no ruin, for golems breaking apart. */
   debris(p: THREE.Vector3, size: number, v: THREE.Vector3, color: THREE.Color, glow?: THREE.Color) {
-    if (this.frags.length >= this.maxFrags) this.remove(this.frags[0]);
+    if (this.frags.length >= this.maxFrags) this.retire(this.frags[0]);
     const k: Kind = Math.random() < 0.5 ? 'chunkA' : 'chunkB';
-    const f = this.make(k, new THREE.Vector3(size * (0.8 + Math.random() * 0.5), size * (0.7 + Math.random() * 0.4), size), p.clone(), new THREE.Quaternion().random(), true, 0, color, 0, 0.3);
+    const mk = () => this.make(k, new THREE.Vector3(size * (0.8 + Math.random() * 0.5), size * (0.7 + Math.random() * 0.4), size), p.clone(), new THREE.Quaternion().random(), true, 0, color, 0, 0.3);
+    const f = mk() ?? (this.reclaim(k) ? mk() : null);
     if (!f) return;
     if (glow) this.addGlow(f, glow);
     f.body.setLinvel(v, true); f.body.setAngvel({ x: (Math.random() - 0.5) * 12, y: (Math.random() - 0.5) * 12, z: (Math.random() - 0.5) * 12 }, true);
@@ -471,6 +529,7 @@ export class Destruction {
       if (!f.dissRate && this.now - f.born > 16 + (f.id % 9) && f.vol < 1) f.dissRate = 0.9;
       step(f);
     }
+    this.stepRetiring(dt);
     if (this.mending && !mending) this.mending = false;
     for (const k in this.batches) this.batches[k as Kind].line.visible = this.outlines;
   }

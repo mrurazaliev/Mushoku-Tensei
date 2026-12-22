@@ -365,7 +365,7 @@ function shear(g: Game, [, roll, W, lift, reach]: number[], i: number) {
       if (f < z0 - 1.5 || f < -0.3 || f > z || u > W * Math.sqrt(Math.max(0.2, 1 - 0.4 * (f / reach)))) return;
       if (Math.abs(v) > (st.size.y * Math.abs(nn.y) + Math.max(st.size.x, st.size.z) * 0.7 * Math.sqrt(1 - nn.y * nn.y)) * 0.5) return;
       seen.add(st); cuts++;
-      if (g.dest.frags.length > g.dest.maxFrags * 0.95 && !st.frag) return;
+      // a full rubble budget never blunts the blade: each half retires the oldest piece, which dissolves away
       // the upper half slides along the cut face
       const sl = (i % 2 ? -1 : 1) * (Math.abs(roll) > 0.3 ? -Math.sign(roll) * (i % 2 ? -1 : 1) : 1) * 4.2;
       const at = st.pos.clone().addScaledVector(nn, -v);

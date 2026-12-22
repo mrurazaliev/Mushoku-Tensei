@@ -21,6 +21,17 @@ const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 -
 /** half-width in metres of the shadowed area, which travels with the hero */
 const SHADOW = 58;
 const DUST = new THREE.Color(0.86, 0.78, 0.68), CHIP = new THREE.Color(0.66, 0.58, 0.5);
+/**
+ * Camera clearance. radius: the lens ball swept along the boom. roomy: a camera at least this far from the
+ * hero's head needs no help. shoulders: where the camera may sit (1 the usual right shoulder, 0 behind, -1 left)
+ * when rubble blocks it. raises: how high the boom may crane over rubble piled behind the hero.
+ * hide: closer than this the hero is hidden, so the lens never sits inside them. thin, stuck: the fallback
+ * ball's radius, and the travel below which the full ball counts as stuck where it starts. bodyGap: how
+ * close to the hero's chest a stone may be before it counts as hiding them. cone: how far off the view axis
+ * (radians) the hero may be and still count as in frame.
+ */
+const CAM = { radius: 0.4, roomy: 1.8, shoulders: [1, 0, -1], raises: [1.2, 2.4, 3.6], hide: 0.75, thin: 0.06, stuck: 0.02, bodyGap: 0.45, cone: 0.6 };
+const NO_TURN = { x: 0, y: 0, z: 0, w: 1 }, tmpV = new THREE.Vector3();
 
 export class Game {
   scene = new THREE.Scene();
@@ -40,6 +51,8 @@ export class Game {
   private fpsAcc = 0; private fpsN = 0; private scale = 1; private quality: Quality = 'high'; private slowT = 0; private fastT = 0;
   private reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+  /** camera clearance: the boom is swept with this ball, so the lens never sits inside masonry */
+  private lens!: RAPIER.Ball; private thin!: RAPIER.Ball; private crane = 0; private shoulder = 1; private tilt = 0; private boom = 5; private squeezed = false;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.r = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
@@ -56,6 +69,7 @@ export class Game {
     await RAPIER.init();
     const w = (this.world = new RAPIER.World({ x: 0, y: -21, z: 0 }));
     this.events = new RAPIER.EventQueue(true);
+    this.lens = new RAPIER.Ball(CAM.radius); this.thin = new RAPIER.Ball(CAM.thin);
     const { scene } = this;
 
     this.sun = new THREE.DirectionalLight('#ffe9c8', 3.45);
@@ -384,32 +398,85 @@ export class Game {
     const casting = this.castT > 0, want = this.playing ? (this.focus ? 3.4 : casting ? 2.6 : 3.3 + 1.3 * this.player.sprint) : 5;
     this.dist = damp(this.dist, want, 6, dt);
     if (!this.playing) { this.titleT += dt; this.yaw = 0.06 + Math.sin(this.titleT * 0.13) * 0.14; this.pitch = 0.035; }
-    const dir = new THREE.Vector3(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     this.look.x = damp(this.look.x, p.x, 20, dt); this.look.z = damp(this.look.z, p.z, 20, dt); this.look.y = damp(this.look.y, p.y + 1.55, this.player.grounded ? 11 : 16, dt);
     if (this.look.distanceTo(p) > 9) this.look.set(p.x, p.y + 1.55, p.z);
     // over-the-shoulder framing: the hero stays in the left third, further out while casting, so the reticle is always clear
     const room = THREE.MathUtils.clamp(c.aspect / 1.5, 0.42, 1);
     this.side = damp(this.side, !this.playing ? 1.7 : (casting ? (this.focus ? 1.1 : 1.02) : 0.92) * room, casting ? 11 : 5, dt); this.lift = damp(this.lift, casting ? 0.1 : 0, 7, dt);
-    const piv = this.look.clone().addScaledVector(right, this.side).setY(this.look.y + this.lift), back = dir.clone().negate();
-    let d = this.dist;
-    const h = this.rc(piv, back, d + 0.3, (8 << 16) | 3);
-    if (h) d = Math.max(0.7, h.distanceTo(piv) - 0.3);
-    this.camPos.copy(piv).addScaledVector(back, d);
+    // the lens ball is swept from the hero's head out to the shoulder, then back along the boom, so neither
+    // masonry nor large rubble can sit between camera and hero; if rubble behind leaves too little room,
+    // the shoulder swaps to the centre or the other side first, and only then does the boom crane up and tilt
+    // down, to keep the hero in frame
+    const head = this.look.clone().setY(this.look.y + this.lift), chest = this.chest();
+    const back = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), -Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
+    const frame = (raise: number, shoulder: number) => {
+      const piv = head.clone().addScaledVector(right, this.side * shoulder).setY(head.y + raise), out = piv.clone().sub(head), reach = out.length();
+      this.squeezed = false;
+      if (reach > 1e-3) piv.copy(head).addScaledVector(out, this.sweep(head, out, reach) / reach);
+      const d = this.sweep(piv, back, this.dist), cam = piv.clone().addScaledVector(back, d), gap = cam.distanceTo(head);
+      // how well this spot shows the hero: body in sight, only the head, or neither (behind a stone, or too far
+      // to the side of the lens to be in frame); a spot only the thin ball could reach hugs a stone's skin
+      const toHead = head.clone().sub(cam), framed = gap >= CAM.hide && toHead.angleTo(tmpV.copy(back).negate()) - Math.atan2(raise, Math.max(1, gap)) < CAM.cone;
+      const body = chest.clone().sub(cam), bodySeen = framed && this.clearTo(cam, body, body.length() - CAM.bodyGap), headSeen = framed && this.clearTo(cam, toHead, gap - CAM.bodyGap);
+      const penalty = (bodySeen ? 0 : headSeen ? 0.5 : 1) + (this.squeezed ? 0.5 : 0);
+      return { piv, d, gap, score: gap - penalty * CAM.roomy };
+    };
+    let raiseTo = 0, shoulderTo = 1;
+    const usual = frame(0, 1);
+    if (usual.score < CAM.roomy) {
+      let best = usual.score;
+      for (const r of [0, ...CAM.raises]) {
+        for (const s of CAM.shoulders) { const g = frame(r, s).score; if (g > best + 0.2) { best = g; raiseTo = r; shoulderTo = s; } if (g >= CAM.roomy) break; }
+        if (best >= CAM.roomy) break;
+      }
+    }
+    this.crane = damp(this.crane, raiseTo, raiseTo > this.crane ? 9 : 2.5, dt);
+    this.shoulder = damp(this.shoulder, shoulderTo, 6, dt);
+    const raised = this.crane < 0.02 ? 0 : this.crane, f = frame(raised, this.shoulder);
+    // pull in at once when something lands on the boom, ease back out once it clears
+    this.boom = f.d < this.boom ? f.d : damp(this.boom, f.d, 4, dt);
+    this.camPos.copy(f.piv).addScaledVector(back, this.boom);
     const gy = this.groundY(this.camPos) + 0.35;
     if (this.camPos.y < gy) this.camPos.y = gy;
+    const d = this.camPos.distanceTo(head);
+    // a craned camera looks down by exactly as much as it rose, so the hero keeps their usual place in frame
+    const flat = Math.max(0.5, Math.hypot(this.camPos.x - head.x, this.camPos.z - head.z)), above = this.camPos.y - head.y;
+    this.tilt = raised ? Math.atan2(above, flat) - Math.atan2(above - raised, flat) : 0;
     c.position.copy(this.camPos);
-    c.quaternion.setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
+    c.quaternion.setFromEuler(new THREE.Euler(this.pitch - this.tilt, this.yaw, 0, 'YXZ'));
     const s = this.shake * this.shake, t = performance.now() * 0.001;
     c.rotateX(Math.sin(t * 61) * s * 0.035); c.rotateY(Math.sin(t * 53 + 1) * s * 0.035); c.rotateZ(Math.sin(t * 47 + 2) * s * 0.03);
     this.fov = damp(this.fov, (this.focus ? 44 : 60) + Math.min(9, Math.max(0, sp - 9)) * 0.75 + this.pipe.fx.speed * 6, 9, dt);
     if (Math.abs(c.fov - this.fov) > 0.01) { c.fov = this.fov; c.updateProjectionMatrix(); }
     c.updateMatrixWorld();
-    this.hero.setVisible(d > 1.05);
+    this.hero.setVisible(d > CAM.hide);
+  }
+
+  /** True when nothing that blocks the view lies within len of o along d. */
+  private clearTo(o: THREE.Vector3, d: THREE.Vector3, len: number) {
+    if (len <= 0) return true;
+    this.ray.origin = o; const l = d.length() || 1; this.ray.dir = { x: d.x / l, y: d.y / l, z: d.z / l };
+    return !this.world.castRay(this.ray, len, true, undefined, (8 << 16) | 7, this.player?.col, undefined, (c) => this.dest.blocksView(c));
+  }
+
+  /**
+   * How far the lens ball can travel from o along d (up to len) before touching masonry, earth or large rubble.
+   * Rubble resting against the hero can already touch the full ball at the head; then a thin ball finds the way out.
+   */
+  private sweep(o: THREE.Vector3, d: THREE.Vector3, len: number) {
+    const l = d.length() || 1, v = { x: d.x / l, y: d.y / l, z: d.z / l };
+    const cast = (b: RAPIER.Ball) => this.world.castShape(o, NO_TURN, v, b, 0, len, false, undefined, (8 << 16) | 7, this.player?.col, undefined, (c) => this.dest.blocksView(c))?.time_of_impact ?? len;
+    const k = cast(this.lens);
+    if (k > CAM.stuck) return k;
+    this.squeezed = true;
+    return Math.max(k, cast(this.thin));
   }
 
   private updateAim() {
-    const d = new THREE.Vector3(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
+    // the reticle follows the view, which tilts down while the camera cranes over rubble
+    const pe = this.pitch - this.tilt;
+    const d = new THREE.Vector3(-Math.sin(this.yaw) * Math.cos(pe), Math.sin(pe), -Math.cos(this.yaw) * Math.cos(pe));
     this.aim.dir.copy(d);
     // begin past the hero so stones beside the camera are never targeted
     const o = this.camPos.clone().addScaledVector(d, this.chest().sub(this.camPos).dot(d) + 0.6);
