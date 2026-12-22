@@ -49,6 +49,13 @@ export class Sfx {
       case 'mend': [523, 659, 784, 1047, 1319].forEach((f, i) => this.o(1.1, f, f, 0.12, 'sine', i * 0.11, 0.03)); this.n(1.6, 900, 5000, 0.08, 'bandpass', 0, 0.9); break;
       case 'dash': this.n(0.26, 700, 3800, 0.24, 'bandpass'); break;
       case 'pick': this.o(0.12, 880, 1180, 0.09, 'triangle'); break;
+      case 'growl': this.o(0.7, 95, 52, 0.4, 'sawtooth', 0, 0.12); this.n(0.7, 420, 160, 0.28, 'bandpass', 0, 0.1); break;
+      case 'snarl': this.o(0.32, 210, 120, 0.2, 'sawtooth', 0, 0.04); this.n(0.34, 1300, 500, 0.24, 'bandpass', 0, 0.03); break;
+      case 'grind': this.n(0.9, 260, 90, 0.5, 'lowpass', 0, 0.2); this.o(0.8, 62, 40, 0.35, 'square', 0, 0.2); break;
+      case 'hex': this.o(0.8, 180, 760, 0.12, 'sawtooth', 0, 0.5); this.o(0.8, 186, 790, 0.1, 'triangle', 0, 0.5); break;
+      case 'smash': this.n(0.45, 900, 60, 0.6 * v); this.o(0.4, 90, 30, 0.7 * v); break;
+      case 'hurt': this.n(0.18, 1500, 200, 0.4, 'bandpass'); this.o(0.22, 260, 90, 0.3, 'triangle'); break;
+      case 'slay': this.n(0.5, 5200, 500, 0.3, 'bandpass'); this.o(0.6, 700, 70, 0.3, 'triangle'); this.o(0.9, 1320, 1318, 0.07, 'sine', 0.05); break;
       case 'deny': this.o(0.16, 210, 150, 0.12, 'triangle'); break;
     }
   }

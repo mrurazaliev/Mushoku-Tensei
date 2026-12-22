@@ -3,12 +3,13 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Pipeline } from '../render/Pipeline';
 import { Sky } from '../render/Sky';
 import { SUN, U } from '../render/shared';
-import { Scorch, Terrain, heightAt, islandRadius } from '../world/Terrain';
+import { SPAWN, ZONES, Scorch, Terrain, heightAt, onIsland } from '../world/Terrain';
 import { FarIslands, Grass, buildForest, mountains } from '../world/Foliage';
 import { buildRuins } from '../world/Ruins';
-import { Destruction, G, S, type Stone } from '../world/Destruction';
+import { Destruction, G, S, type BlastOpts, type Stone } from '../world/Destruction';
 import { Particles, ambientMotes } from '../vfx/Particles';
 import { Effects } from '../vfx/Effects';
+import { Monsters, type Monster } from '../monsters/Monsters';
 import { Hero } from '../hero/Hero';
 import { SPELLS } from '../spells/spells';
 import { Input } from './Input';
@@ -17,21 +18,23 @@ import { Sfx } from './audio';
 import { getHud, setHud, type Quality } from '../ui/store';
 
 const damp = (a: number, b: number, k: number, dt: number) => a + (b - a) * (1 - Math.exp(-k * dt));
+/** half-width in metres of the shadowed area, which travels with the hero */
+const SHADOW = 58;
 const DUST = new THREE.Color(0.86, 0.78, 0.68), CHIP = new THREE.Color(0.66, 0.58, 0.5);
 
 export class Game {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(58, 1, 0.12, 4000);
-  parts = new Particles(); fx!: Effects; dest!: Destruction; hero!: Hero; player!: Player; scorch = new Scorch(); sfx = new Sfx(); input: Input;
+  parts = new Particles(); fx!: Effects; dest!: Destruction; mobs!: Monsters; hero!: Hero; player!: Player; scorch = new Scorch(); sfx = new Sfx(); input: Input;
   aim = { point: new THREE.Vector3(), dir: new THREE.Vector3(0, 0, -1) };
   /** last frame's CPU cost split, for profiling */
   stats = { physics: 0, logic: 0, render: 0 };
   private r: THREE.WebGLRenderer; private pipe: Pipeline; private world!: RAPIER.World; private events!: RAPIER.EventQueue;
   private sky!: Sky; private far!: FarIslands; private grass!: Grass; private sun!: THREE.DirectionalLight; private motes!: THREE.Mesh;
-  private yaw = 0; private pitch = -0.04; private dist = 5.4; private side = 0.85; private lift = 0; private fov = 58; private camPos = new THREE.Vector3(); private look = new THREE.Vector3(0, 1.5, 37);
+  private yaw = 0; private pitch = -0.04; private dist = 5.4; private side = 0.85; private lift = 0; private fov = 58; private camPos = new THREE.Vector3(); private look = new THREE.Vector3(SPAWN.x, heightAt(SPAWN.x, SPAWN.z) + 1.5, SPAWN.z);
   private actors: ((dt: number) => boolean)[] = [];
   private stop = 0; private shake = 0; private dimT = 0; private dimV = 0; private speedT = 0; private speedV = 0; private invT = 0; private rip = 0; private heatP = new THREE.Vector3(); private heatR = 1; private heatT = 0;
-  private castT = 0; private castMax = 1; private castKind = 0; private focus = false; private lockS = -1; private lockStone: Stone | null = null;
+  private castT = 0; private castMax = 1; private castKind = 0; private focus = false; private lockS = -1; private lockStone: Stone | null = null; private lockM: Monster | null = null;
   private mp = 100; private cd = SPELLS.map(() => 0); private sel = 0; private combo_ = 0; private comboT = 0; private best = 0; private deny = 0;
   private pushI = 0; private hudT = 0; private last = 0; private playing = false; private titleT = 0; private step_ = 0;
   private fpsAcc = 0; private fpsN = 0; private scale = 1; private quality: Quality = 'high'; private slowT = 0; private fastT = 0;
@@ -58,10 +61,9 @@ export class Game {
     this.sun = new THREE.DirectionalLight('#ffe9c8', 3.45);
     this.sun.castShadow = true;
     const sc = this.sun.shadow.camera;
-    sc.left = -52; sc.right = 52; sc.top = 46; sc.bottom = -46; sc.near = 10; sc.far = 190;
+    sc.left = -SHADOW; sc.right = SHADOW; sc.top = SHADOW; sc.bottom = -SHADOW; sc.near = 10; sc.far = 260;
     this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.06;
-    this.sun.position.copy(SUN).multiplyScalar(95);
-    scene.add(this.sun, this.sun.target, new THREE.HemisphereLight('#b4c6dc', '#a8946c', 2.15));
+        scene.add(this.sun, this.sun.target, new THREE.HemisphereLight('#b4c6dc', '#a8946c', 2.15));
 
     this.sky = new Sky(this.r);
     const terrain = new Terrain();
@@ -70,7 +72,7 @@ export class Game {
     this.far = new FarIslands(scene);
     this.motes = ambientMotes();
     scene.add(this.sky.group, mountains(), terrain.mesh, this.grass.mesh, this.motes);
-    for (const t of buildForest(scene)) w.createCollider(RAPIER.ColliderDesc.cylinder(3, t.r).setTranslation(t.x, heightAt(t.x, t.z) + 2.8, t.z).setCollisionGroups(G.ground));
+    for (const t of buildForest(scene)) w.createCollider(RAPIER.ColliderDesc.cylinder(2.6, t.r).setTranslation(t.x, heightAt(t.x, t.z) + 2.4, t.z).setCollisionGroups(G.ground));
 
     this.fx = new Effects();
     scene.add(this.parts.group, this.fx.group);
@@ -80,6 +82,7 @@ export class Game {
       motes: (p, s, c, n) => { for (let i = 0; i < n; i++) this.parts.glow({ p: new THREE.Vector3().randomDirection().multiply(s).multiplyScalar(0.5).add(p), color: c, up: 3.2, speed: 0.9, life: 1.3, size: 0.12, type: i % 4 ? 0 : 2, delay: 0.35 }); },
       thud: (_p, v) => this.sfx.play('thud', v),
       toppled: (n) => this.combo(n),
+      struck: (c, st, f) => this.mobs?.struck(c, st, f),
     });
     scene.add(this.dest.group);
     this.hero = new Hero();
@@ -89,8 +92,11 @@ export class Game {
     this.player.onDash = () => { this.sfx.play('dash'); this.speed(0.6, 0.25); this.streaks(new THREE.Vector3(this.player.vel.x, 0, this.player.vel.z), 5, new THREE.Color(0.5, 1.5, 2.8), 4.5, 0.3, 0); };
     this.player.onFall = () => { this.arrive(); };
 
+    this.mobs = new Monsters(this, RAPIER, w);
+    scene.add(this.mobs.group);
+
     const touch = matchMedia('(pointer: coarse)').matches;
-    setHud({ total: this.dest.total, touch });
+    setHud({ total: this.dest.total, foes: this.mobs.total, touch });
     this.setQuality(touch ? 'performance' : 'high');
     addEventListener('resize', () => this.resize());
     // warm every shader, including pooled effects, so the first cast never hitches
@@ -119,12 +125,12 @@ export class Game {
   setQuality(q: Quality) {
     this.quality = q; this.scale = 1;
     const hi = q === 'high';
-    this.pipe.samples = hi ? 4 : 0; this.pipe.raysOn = hi;
+    this.pipe.samples = hi ? 4 : 0; this.pipe.raysOn = this.pipe.aoOn = hi;
     this.grass.setDensity(hi ? 1 : 0.34);
     this.parts.density = hi ? 1 : 0.55;
     this.dest.maxFrags = hi ? 420 : 170;
     this.motes.visible = hi;
-    const s = hi ? 2048 : 1024;
+    const s = hi ? 3072 : 1536;
     this.sun.shadow.mapSize.set(s, s); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null;
     this.resize();
     setHud({ quality: q });
@@ -146,6 +152,16 @@ export class Game {
   }
 
   // -------------------------------------------------------------- API used by spells
+  /** One explosion for masonry and monsters alike. `dmg` is what a foe at the centre loses. */
+  blast(c: THREE.Vector3, r: number, power: number, dmg: number, o: BlastOpts = {}) { this.mobs.blast(c, r, power, dmg, o.up ?? 0.4, o.glow); return this.dest.blast(c, r, power, o); }
+  get awake() { return this.playing; }
+  gain(mp: number) { this.mp = Math.min(100, this.mp + mp); }
+  /** A monster's blow: one shove, a little lost mana, then a grace period. Casting is never interrupted. */
+  struck(d: THREE.Vector3, v: number) {
+    if (!this.player.shove(d, v)) return;
+    this.mp = Math.max(0, this.mp - 8); this.trauma(0.45); this.flash(0.22, new THREE.Color(0.8, 0.08, 0.06)); this.sfx.play('hurt');
+    this.parts.glow({ p: this.chest(), n: 18, color: new THREE.Color(3, 0.5, 0.3), speed: 6, type: 1, life: 0.35, size: 0.12 });
+  }
   run(f: (dt: number) => boolean) { this.actors.push(f); }
   pose(t: number, kind: number) { this.castT = this.castMax = t; this.castKind = kind; }
   hitstop(t: number) { this.stop = Math.max(this.stop, t); }
@@ -174,7 +190,7 @@ export class Game {
   root(t: number) { this.player.rooted = t; }
   chest() { return new THREE.Vector3(this.player.pos.x, this.player.pos.y + 1.3, this.player.pos.z); }
   flatAim() { return new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)); }
-  groundY(p: THREE.Vector3) { return Math.hypot(p.x, p.z) < islandRadius(Math.atan2(p.z, p.x)) ? heightAt(p.x, p.z) : -100; }
+  groundY(p: THREE.Vector3) { return onIsland(p.x, p.z) ? heightAt(p.x, p.z) : -100; }
   combo(n: number) { if (n) { this.combo_ += n; this.best = Math.max(this.best, this.combo_); } if (this.combo_) this.comboT = 2.6; }
   private rc(o: THREE.Vector3, d: THREE.Vector3, len: number, groups: number) {
     this.ray.origin = o; const l = d.length() || 1; this.ray.dir = { x: d.x / l, y: d.y / l, z: d.z / l };
@@ -182,8 +198,10 @@ export class Game {
     return h ? new THREE.Vector3(o.x + this.ray.dir.x * h.timeOfImpact, o.y + this.ray.dir.y * h.timeOfImpact, o.z + this.ray.dir.z * h.timeOfImpact) : null;
   }
   cast(o: THREE.Vector3, d: THREE.Vector3, len: number) { return this.rc(o, d, len, G.aim); }
+  /** masonry and earth only */
+  castWorld(o: THREE.Vector3, d: THREE.Vector3, len: number) { return this.rc(o, d, len, G.walk); }
   castGround(o: THREE.Vector3, d: THREE.Vector3, len: number) { return this.rc(o, d, len, (8 << 16) | 2); }
-  castDown(x: number, z: number, y: number) { return this.rc(new THREE.Vector3(x, y, z), new THREE.Vector3(0, -1, 0), y + 30, (8 << 16) | 3); }
+  castDown(x: number, z: number, y: number) { return this.rc(new THREE.Vector3(x, y, z), new THREE.Vector3(0, -1, 0), y + 40, (8 << 16) | 3) ?? (onIsland(x, z, 0) && heightAt(x, z) < y ? new THREE.Vector3(x, heightAt(x, z), z) : null); }
 
   select(i: number) { if (i === this.sel) return; this.sel = i; this.sfx.play('pick'); this.hudT = 0; }
   tryCast() {
@@ -194,11 +212,14 @@ export class Game {
     return true;
   }
   rebuild() {
-    if (!this.dest.rebuild()) return;
+    const foes = this.mobs.respawn(), ruins = this.dest.rebuild();
+    if (!foes && !ruins) return;
+    this.lockM = null; this.lockS = -1;
     this.sfx.play('mend'); this.scorch.heal(); this.combo_ = 0; this.comboT = 0; this.lockStone = null;
     const c = new THREE.Color(0.3, 1.4, 2.2);
-    this.fx.sigil(new THREE.Vector3(0, 0.2, 0), 26, c, 2.6); this.fx.ring(new THREE.Vector3(0, 0.3, 0), 48, c, 1.6);
-    this.parts.glow({ p: new THREE.Vector3(0, 1, 0), n: 260, color: c, spread: 26, v: new THREE.Vector3(0, 4, 0), speed: 1, life: 2, size: 0.16, drag: 0.4, delay: 0.8 });
+    const p = this.player.pos;
+    this.fx.sigil(new THREE.Vector3(p.x, p.y + 0.08, p.z), 5, c, 1.6); this.fx.ring(new THREE.Vector3(p.x, p.y + 0.2, p.z), 40, c, 1.4);
+    for (const z of ZONES) this.parts.glow({ p: new THREE.Vector3(z.x, heightAt(z.x, z.z) + 2, z.z), n: 90, color: c, spread: z.r * 0.6, v: new THREE.Vector3(0, 4, 0), speed: 1, life: 2, size: 0.18, drag: 0.4, delay: 0.8 });
     this.run(() => {
       if (this.dest.mending) return true;
       // stones that re-formed around the player push them back to the path
@@ -210,19 +231,28 @@ export class Game {
 
   // -------------------------------------------------------------- focus / lock-on
   private toggleFocus() {
-    if (this.focus) { this.focus = false; this.lockS = -1; this.lockStone = null; return; }
+    if (this.focus) { this.focus = false; this.lockS = -1; this.lockStone = this.lockM = null; return; }
     this.focus = true;
     const d = this.camera.getWorldDirection(new THREE.Vector3()), v = new THREE.Vector3();
-    let best = 0.72;
-    this.lockS = -1;
+    let best = 0.8;
+    this.lockS = -1; this.lockM = null;
+    // foes first, then ruins
+    for (const m of this.mobs.all) {
+      if (!m.alive) continue;
+      m.center(v).sub(this.camera.position); const l = v.length(), s = v.dot(d) / l - l * 0.0022;
+      if (l < 75 && s > best) { best = s; this.lockM = m; }
+    }
+    if (this.lockM) return;
+    best = 0.72;
     this.dest.structs.forEach((st, i) => {
       if (st.def.loose || this.dest.integrity(i) < 0.12) return;
       const h = 5;
-      v.set(st.def.x, h, st.def.z).sub(this.camera.position); const l = v.length(), s = v.dot(d) / l - l * 0.0012;
+      v.set(st.def.x, (st.def.y ?? 0) + h, st.def.z).sub(this.camera.position); const l = v.length(), s = v.dot(d) / l - l * 0.0012;
       if (s > best) { best = s; this.lockS = i; }
     });
   }
   private lockPoint(): THREE.Vector3 | null {
+    if (this.lockM) { if (this.lockM.alive) return this.lockM.center(); this.lockM = null; this.focus = false; }
     if (this.lockS < 0) return null;
     if (!this.lockStone || this.lockStone.state !== S.Intact || this.lockStone.dissRate) {
       const st = this.dest.structs[this.lockS], up = st.stones.filter((s) => s.state === S.Intact && !s.dissRate);
@@ -290,7 +320,7 @@ export class Game {
       const n = Math.max(1, Math.ceil(dt / (1 / 42)));
       for (let i = 0; i < n; i++) {
         const h = dt / n;
-        this.player.update(h, move, inp.jump && !i, inp.dash && !i, face);
+        this.player.update(h, move, inp.jump && !i, inp.dash && !i, K.has('ShiftLeft') || K.has('ShiftRight') || inp.sprint, face);
         this.world.timestep = h;
         this.world.step(this.events);
         this.events.drainContactForceEvents((e) => this.dest.onImpact(e.collider1(), e.collider2(), e.totalForceMagnitude() * Math.min(1, h * 60)));
@@ -299,6 +329,7 @@ export class Game {
     const pe = performance.now();
     if (inp.cast && this.playing) this.tryCast();
     for (let i = this.actors.length - 1; i >= 0; i--) if (!this.actors[i](dt)) this.actors.splice(i, 1);
+    if (dt > 1e-4) this.mobs.update(dt);
     this.dest.update(dt);
     this.scorch.update(dt);
 
@@ -330,20 +361,32 @@ export class Game {
     if (hv.z < -1) { hv.applyMatrix4(this.camera.projectionMatrix); f.heat.x = hv.x * 0.5 + 0.5; f.heat.y = hv.y * 0.5 + 0.5; f.heat.z = Math.min(1.2, (this.heatR / hz) * 0.9); }
     this.shake = Math.max(0, this.shake - real * 1.5);
 
+    this.followSun();
     this.sky.update(this.camera.position, t); this.far.update(t);
     if ((this.hudT -= real) <= 0) { this.hudT = 0.05; this.pushHud(lp); }
     inp.endFrame();
     this.stats.physics = pe - pt; this.stats.logic = performance.now() - t0 - this.stats.physics;
   }
 
+  /** Keeps the shadow map and the grass carpet ahead of the camera; whole-texel steps stop the shadows from shimmering. */
+  private followSun() {
+    const c = this.camera.position, p = c, f = this.camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize(), z = SUN, x = new THREE.Vector3(z.z, 0, -z.x).normalize(), y = new THREE.Vector3().crossVectors(z, x);
+    const o = new THREE.Vector3(p.x + f.x * SHADOW * 0.62, 2, p.z + f.z * SHADOW * 0.62), tx = (2 * SHADOW) / this.sun.shadow.mapSize.x, snap = (v: number) => Math.round(v / tx) * tx;
+    const a = snap(o.dot(x)), b = snap(o.dot(y)), d = o.dot(z);
+    this.sun.target.position.set(0, 0, 0).addScaledVector(x, a).addScaledVector(y, b).addScaledVector(z, d);
+    this.sun.position.copy(this.sun.target.position).addScaledVector(z, 130);
+    this.sun.target.updateMatrixWorld();
+    U.uGrass.value.set(c.x + f.x * 27, c.z + f.z * 27);
+  }
+
   private updateCamera(dt: number, sp: number) {
     const c = this.camera, p = this.player.pos;
-    const casting = this.castT > 0, want = this.playing ? (this.focus ? 3.4 : casting ? 2.6 : 3.3) : 5;
+    const casting = this.castT > 0, want = this.playing ? (this.focus ? 3.4 : casting ? 2.6 : 3.3 + 1.3 * this.player.sprint) : 5;
     this.dist = damp(this.dist, want, 6, dt);
     if (!this.playing) { this.titleT += dt; this.yaw = 0.06 + Math.sin(this.titleT * 0.13) * 0.14; this.pitch = 0.035; }
     const dir = new THREE.Vector3(-Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
     const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-    this.look.x = damp(this.look.x, p.x, 20, dt); this.look.z = damp(this.look.z, p.z, 20, dt); this.look.y = damp(this.look.y, p.y + 1.55, 11, dt);
+    this.look.x = damp(this.look.x, p.x, 20, dt); this.look.z = damp(this.look.z, p.z, 20, dt); this.look.y = damp(this.look.y, p.y + 1.55, this.player.grounded ? 11 : 16, dt);
     if (this.look.distanceTo(p) > 9) this.look.set(p.x, p.y + 1.55, p.z);
     // over-the-shoulder framing: the hero stays in the left third, further out while casting, so the reticle is always clear
     const room = THREE.MathUtils.clamp(c.aspect / 1.5, 0.42, 1);
@@ -359,7 +402,7 @@ export class Game {
     c.quaternion.setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
     const s = this.shake * this.shake, t = performance.now() * 0.001;
     c.rotateX(Math.sin(t * 61) * s * 0.035); c.rotateY(Math.sin(t * 53 + 1) * s * 0.035); c.rotateZ(Math.sin(t * 47 + 2) * s * 0.03);
-    this.fov = damp(this.fov, (this.focus ? 44 : 60) + Math.max(0, sp - 9) * 0.55 + this.pipe.fx.speed * 6, 9, dt);
+    this.fov = damp(this.fov, (this.focus ? 44 : 60) + Math.min(9, Math.max(0, sp - 9)) * 0.75 + this.pipe.fx.speed * 6, 9, dt);
     if (Math.abs(c.fov - this.fov) > 0.01) { c.fov = this.fov; c.updateProjectionMatrix(); }
     c.updateMatrixWorld();
     this.hero.setVisible(d > 1.05);
@@ -370,17 +413,17 @@ export class Game {
     this.aim.dir.copy(d);
     // begin past the hero so stones beside the camera are never targeted
     const o = this.camPos.clone().addScaledVector(d, this.chest().sub(this.camPos).dot(d) + 0.6);
-    this.aim.point.copy(this.rc(o, d, 110, G.aim) ?? o.addScaledVector(d, 62));
+    this.aim.point.copy(this.rc(o, d, 170, G.aim) ?? o.addScaledVector(d, 70));
   }
 
   private pushHud(lp: THREE.Vector3 | null) {
     let lock = null;
-    if (lp && this.lockS >= 0) {
+    if (lp && (this.lockS >= 0 || this.lockM)) {
       const v = lp.clone().project(this.camera);
-      lock = { x: v.x * 0.5 + 0.5, y: 0.5 - v.y * 0.5, name: this.dest.structs[this.lockS].def.name, left: this.dest.integrity(this.lockS) };
+      lock = { x: v.x * 0.5 + 0.5, y: 0.5 - v.y * 0.5, name: this.lockM ? this.lockM.s.name : this.dest.structs[this.lockS].def.name, left: this.lockM ? Math.max(0, this.lockM.hp / this.lockM.s.hp) : this.dest.integrity(this.lockS) };
     }
     setHud({
-      mp: this.mp, sel: this.sel, cd: this.cd.map((c, i) => c / SPELLS[i].cd), felled: this.dest.felled, combo: this.combo_, comboLeft: Math.max(0, this.comboT / 2.6), best: this.best,
+      mp: this.mp, sel: this.sel, cd: this.cd.map((c, i) => c / SPELLS[i].cd), felled: this.dest.felled, slain: this.mobs.defeated, combo: this.combo_, comboLeft: Math.max(0, this.comboT / 2.6), best: this.best,
       lock, focus: this.focus, deny: this.deny, mending: this.dest.mending,
     });
   }

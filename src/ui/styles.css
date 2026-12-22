@@ -99,7 +99,7 @@ button:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
   .bar { --s: min(48px, 12.4vw); } .slots { gap: 8px; } .slot .name, .end { display: none; } .panel { padding: 0 10px 8px; } .panel::before { inset-inline: 0; border-radius: 6px; }
   .hud .keys { display: none; } .title .keys { font-size: 13px; } .combo strong { font-size: 40px; } .combo { top: 20%; }
   .spellname span { font-size: 13px; } .spellname svg { width: 70vw; } .spellname { width: 94vw; }
-  .tools { top: 66px; left: 15px; right: auto; font-size: 14px; } .tally { left: 20px; }
+  .tools { top: 92px; left: 15px; right: auto; font-size: 14px; } .tally { left: 20px; } .tally strong { font-size: 20px; } .tally em { font-size: 14px; }
 }
-@media (max-height: 560px) { .title .keys, .hud .keys { display: none; } .spellname span, .spellname svg { display: none; } }
+@media (max-height: 560px) { .touch { bottom: 14px; } .tally strong { font-size: 18px; } .tally em { font-size: 13px; } .tools { top: 80px; } .title .keys, .hud .keys { display: none; } .spellname span, .spellname svg { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

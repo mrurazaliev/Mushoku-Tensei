@@ -4,10 +4,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { NOISE, U, glc } from '../render/shared';
 import { toon } from '../render/toon';
 
-/** Every carved stone shape. All geometry lives in a unit cube and is stretched per instance. */
-export const CAP = { box: 1100, drum: 120, shaft: 280, stump: 40, capital: 60, base: 60, cornice: 110, plinth: 160, spire: 24, rock: 80, chunkA: 420, chunkB: 420 };
-export type Kind = keyof typeof CAP;
-export const isRound = (k: Kind) => k === 'shaft' || k === 'stump' || k === 'drum';
+/** Every carved shape. All geometry lives in a unit cube and is stretched per instance. The number is spare room for pieces made at run time. */
+export const SPARE = { box: 120, drum: 50, shaft: 110, stump: 4, capital: 0, base: 0, cornice: 0, plinth: 0, spire: 0, rock: 0, monolith: 0, crystal: 60, log: 60, stake: 0, plank: 0, roof: 0, chunkA: 420, chunkB: 420 };
+export type Kind = keyof typeof SPARE;
+export const isRound = (k: Kind) => k === 'shaft' || k === 'stump' || k === 'drum' || k === 'log' || k === 'stake';
+export const isWood = (k: Kind) => k === 'log' || k === 'stake' || k === 'plank' || k === 'roof';
 
 const BEVEL = 0.07, TAU = Math.PI * 2, V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const sm = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -99,7 +100,7 @@ function smoothSides(g: THREE.BufferGeometry) {
 
 export function geometryFor(k: Kind): THREE.BufferGeometry {
   let g: THREE.BufferGeometry;
-  if (k === 'box') { g = blockGeometry(); g.setAttribute('aSm', g.attributes.normal.clone()); return g; }
+  if (k === 'box' || k === 'plank') { g = blockGeometry(); g.setAttribute('aSm', g.attributes.normal.clone()); return g; }
   if (k === 'shaft') g = shaft(false);
   else if (k === 'stump') g = shaft(true);
   else if (k === 'drum') g = lathe(32, [[0.485, -0.5], [0.5, -0.485], [0.5, -0.2], [0.5, 0.2], [0.5, 0.485], [0.485, 0.5]]), smoothSides(g);
@@ -108,6 +109,11 @@ export function geometryFor(k: Kind): THREE.BufferGeometry {
   else if (k === 'cornice') g = moulding(false);
   else if (k === 'plinth') g = moulding(true);
   else if (k === 'rock') g = rock();
+  else if (k === 'log') g = lathe(14, [[0.44, -0.5], [0.5, -0.48], [0.47, 0], [0.5, 0.48], [0.44, 0.5]], (a, r) => r * (1 + 0.03 * Math.sin(a * 3 + 1))), smoothSides(g);
+  else if (k === 'stake') g = lathe(12, [[0.5, -0.5], [0.47, 0.1], [0.49, 0.3], [0.4, 0.36], [0.03, 0.5]], (a, r) => r * (1 + 0.04 * Math.sin(a * 3 + 1)));
+  else if (k === 'roof') { g = rings(4 * 8, 7, (r, a) => { const pr = [[0.44, -0.44], [0.5, -0.5], [0.5, -0.43], [0.38, -0.2], [0.25, 0.08], [0.12, 0.34], [0.02, 0.5]][r]; const v = polar(squarish(a, pr[0], 30), a, pr[1]); if (r === 1 || r === 2) v.y += 0.09 * (Math.abs(Math.sin(a * 2)) ** 6); return v; }); g.computeVertexNormals(); }
+  else if (k === 'crystal') g = lathe(6, [[0.02, -0.5], [0.3, -0.26], [0.45, 0.02], [0.5, 0.12], [0.3, 0.36], [0.02, 0.5]], (a, r, i) => r * (1 + 0.16 * Math.sin(a * 2 + i * 0.4)));
+  else if (k === 'monolith') g = lathe(40, [[0.44, -0.5], [0.47, -0.47], [0.44, 0], [0.4, 0.3], [0.36, 0.42], [0.27, 0.49], [0.2, 0.5]], (a, r) => squarish(a, r, 9) * (1 + 0.018 * Math.sin(a * 5)));
   else if (k === 'spire') { g = lathe(4, [[0.66, -0.5], [0.7071, -0.44], [0.3, 0.2], [0.02, 0.5]]); g.rotateY(Math.PI / 4); g.computeVertexNormals(); }
   else {
     // angular rubble: hull of a box whose corners were knocked off
@@ -122,14 +128,14 @@ export function geometryFor(k: Kind): THREE.BufferGeometry {
   }
   // radial normals keep the inverted-hull outline closed across hard creases
   const n = g.attributes.position.clone(), t = V(0, 0, 0);
-  for (let i = 0; i < n.count; i++) { t.fromBufferAttribute(n, i); if (k !== 'rock' && !k.startsWith('chunk') && k !== 'spire') t.y *= 0.5; t.normalize(); n.setXYZ(i, t.x, t.y, t.z); }
+  for (let i = 0; i < n.count; i++) { t.fromBufferAttribute(n, i); if (k !== 'rock' && !k.startsWith('chunk') && k !== 'spire' && k !== 'crystal' && k !== 'roof') t.y *= 0.5; t.normalize(); n.setXYZ(i, t.x, t.y, t.z); }
   g.setAttribute('aSm', n);
   return g;
 }
 
 const DISSOLVE = /* glsl */ `float dissN(vec3 p){return vn3(p*3.6)*.62+vn3(p*10.)*.38;}`;
 /** aGlow.w tapers a block: positive widens x toward the top (arch wedges), negative narrows x and z (spires). aCut tilts the top (xy) and bottom (zw) faces for sword cuts. */
-const V_PARS = (k: Kind) => /* glsl */ `attribute vec4 aFx; attribute vec4 aGlow; attribute vec4 aCut; ${k === 'box' ? 'attribute vec3 aCore;' : ''} varying vec4 vFx; varying vec3 vGlow; varying vec3 vSz; varying float vChip; varying float vCav; varying float vTp;
+const V_PARS = (k: Kind) => /* glsl */ `attribute vec4 aFx; attribute vec4 aGlow; attribute vec4 aCut; ${k === 'box' || k === 'plank' ? 'attribute vec3 aCore;' : ''} varying vec4 vFx; varying vec3 vGlow; varying vec3 vSz; varying float vChip; varying float vCav; varying float vTp;
 vec3 iscale(){return max(vec3(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz),length(instanceMatrix[2].xyz)),vec3(1e-4));}`;
 const BLOCK = `vec3 core=aCore*(.5*sz-${BEVEL}); vec3 ec=step(.99,abs(aCore)); float edges=ec.x+ec.y+ec.z; vec3 sd=vec3(aFx.z*41.,aFx.z*17.,aFx.z*29.);
  float hn=vn3(core*2.3+sd); float corner=h31(floor(aCore*1.5+2.)+floor(aFx.z*997.));
@@ -137,14 +143,51 @@ const BLOCK = `vec3 core=aCore*(.5*sz-${BEVEL}); vec3 ec=step(.99,abs(aCore)); f
  core-=sign(aCore)*ec*chip; if(edges<1.5) core+=ec*sign(aCore)*(vn3(core*1.4+sd.zxy)-.42)*.07;
  transformed=(core+normal*${BEVEL}*(1.-chip*2.))/sz;`;
 const WEAR = `{ float wn=vn3(position*sz*1.7+aFx.z*37.); float w=smoothstep(.56,.78,wn); vChip=w*.12; transformed.xz*=1.-w*.085; }`;
+/** crystals that still float (aFx.y) hover on their own phase */
+const BOB = `transformed.y+=aFx.y*sin(uTime*.9+aFx.z*40.)*.22/sz.y;`;
 const TAIL = `{ float tp=aGlow.w; float q=1.-abs(tp)*(transformed.y); transformed.x*=tp>0.?2.-q:q; if(tp<0.) transformed.z*=q; }
  transformed.y+=dot(transformed.xz,transformed.y>0.?aCut.xy:aCut.zw)*min(1.,abs(transformed.y)*2.05);`;
-const shapeGLSL = (k: Kind) => `vChip=0.; vTp=abs(aGlow.w); ${k === 'box' ? BLOCK : k === 'rock' || k === 'spire' || k.startsWith('chunk') ? '' : WEAR} ${TAIL}`;
+const shapeGLSL = (k: Kind) => `vChip=0.; vTp=abs(aGlow.w); ${k === 'box' ? BLOCK : k === 'crystal' ? BOB : k === 'rock' || k === 'spire' || k.startsWith('chunk') || isWood(k) ? '' : WEAR} ${TAIL}`;
+
+/** heat of a spell bleeding into the surface, then the burning edge as it dissolves */
+const FATE = `sEm+=vGlow*(.10+.45*smoothstep(.45,.7,n2)); if(vFx.x>.001){ float dn=dissN(q); float d=vFx.x*1.08; if(dn<d) discard; float ed2=1.-smoothstep(d,d+.11,dn); sEm+=(vGlow*2.+vec3(.12))*ed2*3.2; }`;
+const F_PARS = DISSOLVE + `varying vec4 vFx; varying vec3 vGlow; varying vec3 vSz; varying float vChip,vCav,vTp; vec3 sEm;`;
+const V_MAIN = (k: Kind) => `{vec3 sz=iscale(); vSz=sz; vFx=aFx; vGlow=aGlow.rgb; ${shapeGLSL(k)} vCav=length(position.xz); vOp=transformed*sz;}`;
+
+function crystalMaterial() {
+  return toon({}, {
+    key: 'crystal', rim: 0.9, vPars: V_PARS('crystal'), vNormal: 'objectNormal*=iscale();', vPos: V_MAIN('crystal'), fPars: F_PARS,
+    color: `{ vec3 q=vOp+vFx.z*19.; float n2=vn3(q*1.6); vec3 V=normalize(vViewPosition); vec3 fn=normalize(cross(dFdx(vViewPosition),dFdy(vViewPosition))); float f=1.-abs(dot(fn,V));
+      // faked refraction: two sheets of inner facets sliding under the surface
+      vec3 r=q*1.3+V*.8; float in1=smoothstep(.46,.5,vn3(r*vec3(1.6,.5,1.6))),in2=smoothstep(.55,.58,vn3(r*vec3(3.,.8,3.)+5.)); float v=clamp(vOp.y/vSz.y+.5,0.,1.);
+      vec3 deep=vColor.rgb*vec3(.10,.22,.42),lit=vColor.rgb*vec3(.42,.95,1.15); vec3 c=mix(deep,lit,.25+.35*in1+.25*in2+.25*v); diffuseColor.rgb=c;
+      sEm=lit*(.10+.42*pow(f,2.)+.26*in2*(.7+.3*sin(uTime*1.7+vFx.z*30.))+.16*v); ${FATE} }`,
+    emissive: 'totalEmissiveRadiance+=sEm;',
+  });
+}
+function woodMaterial(k: Kind) {
+  const roof = k === 'roof', plank = k === 'plank';
+  return toon({}, {
+    key: 'wood-' + k, rim: 0.25, vPars: V_PARS(k), vNormal: 'objectNormal*=iscale();',
+    vPos: plank ? `{vec3 sz=iscale(); vSz=sz; vFx=aFx; vGlow=aGlow.rgb; vChip=0.; vTp=0.; vCav=0.; transformed+=0.*aCore; vOp=transformed*sz;}` : V_MAIN(k), fPars: F_PARS,
+    color: roof
+      ? `{ vec3 q=vOp+vFx.z*19.; float n2=vn3(q*2.6); float side=abs(vOp.x/vSz.x)>abs(vOp.z/vSz.z)?vOp.z:vOp.x; float hy=vOp.y+vSz.y*.5; float row=hy/.30+.12*vn2(vec2(side*1.3,4.)); float ri=floor(row); float u=side/.34+h11(ri*3.1+vFx.z*9.)*.9; float id=h21(vec2(floor(u),ri));
+          vec2 f=vec2(fract(u),fract(row)); float edge=smoothstep(.0,.16,f.y-.10*id)*smoothstep(0.,.10,min(f.x,1.-f.x)); vec3 c=mix(${glc('#5d4632')},${glc('#a27e52')},id)*(.8+.25*n2); c*=mix(.42,1.,edge)*mix(1.12,.8,f.y); float mo=smoothstep(.56,.66,n2*.6+id*.3+vn3(q*.6)*.3); c=mix(c,${glc('#6f8236')},mo*.8); if(vOn.y<-.3) c*=.45; diffuseColor.rgb=c*vColor.rgb; sEm=vec3(0.); ${FATE} }`
+      : `{ vec3 q=vOp+vFx.z*19.; float n2=vn3(q*2.6); ${plank ? 'vec3 lp=vSz.x>vSz.z?(vSz.x>vSz.y?vOp.xyz:vOp.yxz):(vSz.z>vSz.y?vOp.zyx:vOp.yxz); lp.yz+=vFx.z*7.;' : 'float an=atan(vOp.x,vOp.z); vec3 lp=vec3(vOp.y,an*1.2*vSz.x*.5,vCav*.1+vFx.z*7.);'}
+          float g=vn3(lp*vec3(.8,9.,9.)); float g2=vn3(lp*vec3(1.6,26.,26.)+3.); vec3 c=mix(${glc('#5e432c')},${glc('#a47a4c')},smoothstep(.3,.7,g)); c*=.82+.28*smoothstep(.4,.6,g2); c*=mix(.5,1.,smoothstep(.02,.08,abs(g-.5)));
+          ${plank ? 'float bd=fract((vSz.x>vSz.z?vOp.z:vOp.x)/.42); c*=mix(.5,1.,smoothstep(0.,.07,min(bd,1.-bd)));' : `if(abs(vOn.y)>.6){ float rr=vCav; c=mix(${glc('#b08a58')},${glc('#d8b47c')},.5+.5*sin(rr*60.+n2*4.)); }`}
+          float gh=vWp.y-texture2D(uMap,vWp.xz/240.+.5).r; c*=mix(vec3(.55,.52,.46),vec3(1.),smoothstep(-.1,1.1,gh+n2*.4)); c=mix(c,${glc('#66792f')},smoothstep(.6,.7,vn3(q*1.1)*.7+smoothstep(1.4,0.,gh)*.3+max(vOn.y,0.)*.12)*.75);
+          diffuseColor.rgb=c*vColor.rgb; sEm=vec3(0.); ${FATE} }`,
+    emissive: 'totalEmissiveRadiance+=sEm;',
+  });
+}
 
 export function stoneMaterial(k: Kind) {
-  const chunk = k.startsWith('chunk'), round = k === 'shaft' || k === 'stump', drum = k === 'drum', mould = k === 'capital' || k === 'base' || k === 'cornice' || k === 'plinth', box = k === 'box';
+  if (k === 'crystal') return crystalMaterial();
+  if (isWood(k)) return woodMaterial(k);
+  const chunk = k.startsWith('chunk'), round = k === 'shaft' || k === 'stump', drum = k === 'drum', mono = k === 'monolith', mould = k === 'capital' || k === 'base' || k === 'cornice' || k === 'plinth', box = k === 'box';
   return toon({}, {
-    key: 'stone-' + (box ? 'box' : drum ? 'drum' : chunk ? 'chunk' : round ? 'round' : mould ? 'mould' : 'rock'), rim: 0.28, vPars: V_PARS(k),
+    key: 'stone-' + (box ? 'box' : drum ? 'drum' : chunk ? 'chunk' : round ? 'round' : mould ? 'mould' : mono ? 'mono' : 'rock'), rim: 0.28, vPars: V_PARS(k),
     vNormal: 'objectNormal*=iscale();',
     vPos: `{vec3 sz=iscale(); vSz=sz; vFx=aFx; vGlow=aGlow.rgb; ${shapeGLSL(k)} vCav=length(position.xz); vOp=transformed*sz;}`,
     fPars: DISSOLVE + /* glsl */ `varying vec4 vFx; varying vec3 vGlow; varying vec3 vSz; varying float vChip,vCav,vTp; vec3 sEm;
@@ -164,7 +207,7 @@ export function stoneMaterial(k: Kind) {
       float cr=abs(vn3(q*1.15+n2*.6)-.5); float cm=step(n1,.55); st*=mix(.58,1.,max(smoothstep(.002,.012,cr),1.-cm)); st*=mix(.84,1.,max(smoothstep(.01,.075,cr),1.-cm));
       vec3 hs=vSz*.5; vec3 e=hs-abs(vOp); float mx=max(e.x,max(e.y,e.z)),mn=min(e.x,min(e.y,e.z));
       // occlusion: soot under ledges, damp feet, dark joints, then a worn bright arris
-      float hY=(vOp.y+hs.y); st*=mix(vec3(.62,.58,.54),vec3(1.),smoothstep(0.,.55,hY+.16*n2)); st*=mix(vec3(.62,.58,.50),vec3(1.),smoothstep(-.1,1.9,vWp.y+n2*.5)); st*=vOn.y<-.5?.62:1.;
+      float hY=(vOp.y+hs.y); st*=mix(vec3(.62,.58,.54),vec3(1.),smoothstep(0.,.55,hY+.16*n2)); st*=mix(vec3(.62,.58,.50),vec3(1.),smoothstep(-.1,1.9,vWp.y-texture2D(uMap,vWp.xz/240.+.5).r+n2*.5)); st*=vOn.y<-.5?.62:1.;
       ${box ? `float ed=e.x+e.y+e.z-mx-mn; float worn=(1.-smoothstep(.035,.075+.09*n2,ed))*smoothstep(.30,.5,n2+n3*.3); st=mix(st*mix(.70,1.,smoothstep(.0,.03,ed)),${glc('#ecdcb8')},worn*.6); st=mix(st,${glc('#dcc69c')}*(.86+.2*n3),smoothstep(.015,.05,vChip)*.75);` : ''}
       ${round ? `float side=step(abs(vOn.y),.6); st*=mix(vec3(1.),mix(vec3(.60,.54,.47),vec3(1.14,1.11,1.04),smoothstep(.446,.480,vCav)),side); st*=mix(.62,1.,smoothstep(.0,.055,e.y)); st=mix(st,${glc('#ecdcb8')},side*smoothstep(.488,.499,vCav)*smoothstep(.35,.55,n2)*.45);` : ''}
       ${mould ? `st*=mix(vec3(.52,.47,.41),vec3(1.),smoothstep(.31,.47,vCav+.05*n2)); st=mix(st,${glc('#ecdcb8')},smoothstep(.485,.5,max(abs(vOp.x/vSz.x),abs(vOp.z/vSz.z)))*step(abs(vOn.y),.7)*smoothstep(.4,.6,n2)*.4);` : ''}
@@ -179,6 +222,11 @@ export function stoneMaterial(k: Kind) {
       vec3 mc=mix(${glc('#5d6f30')},${glc('#93994a')},smoothstep(.4,.62,n2*.6+n3*.4+up*.12)); st=mix(st,mc,mo);
       sEm=vec3(0.);
       sEm+=vGlow*(.10+.45*smoothstep(.45,.7,n2)+1.8*smoothstep(.035,.0,cr));
+      ${mono ? `{ // carved runes: a column of glyphs, each a few strokes on a 3x4 lattice
+        vec2 uv=abs(vOn.z)*vSz.x>abs(vOn.x)*vSz.z?vec2(vOp.x,vOp.y):vec2(vOp.z*1.4,vOp.y); float w=.62; vec2 g=vec2(uv.x/w+.5,uv.y/(w*1.25)); float id=h11(floor(g.y)+vFx.z*91.); vec2 f=vec2(g.x,fract(g.y)); float d=1.;
+        for(int i=0;i<4;i++){ float k1=h11(id*37.+float(i)*1.7),k2=h11(id*61.+float(i)*2.9); vec2 a=vec2(.22+.28*floor(k1*3.),.16+.22*floor(fract(k1*7.)*4.)),b=vec2(.22+.28*floor(k2*3.),.16+.22*floor(fract(k2*7.)*4.)); vec2 pa=f-a,ba=b-a; d=min(d,length(pa-ba*clamp(dot(pa,ba)/max(dot(ba,ba),.001),0.,1.))); }
+        float on=step(abs(g.x-.5),.5)*step(abs(vOp.y),vSz.y*.36)*step(abs(vOn.y),.4); float ln=smoothstep(.07,.035,d)*on; float halo_=smoothstep(.30,.0,d)*on; float pl=.6+.4*sin(uTime*1.4-floor(g.y)*.9+vFx.z*20.);
+        st=mix(st,vec3(.10,.16,.20),smoothstep(.10,.05,d)*on*.8); sEm+=vec3(.22,1.0,1.35)*(ln*1.5+halo_*.16)*pl; }` : ''}
       if(vFx.x>.001){ float dn=dissN(q); float d=vFx.x*1.08; if(dn<d) discard; float ed2=1.-smoothstep(d,d+.11,dn); sEm+=(vGlow*2.+vec3(.12))*ed2*3.2; }
       diffuseColor.rgb=st; }`,
     emissive: 'totalEmissiveRadiance+=sEm;',
@@ -188,8 +236,8 @@ export function stoneMaterial(k: Kind) {
 export function outlineMaterial(k: Kind) {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide, uniforms: U as never,
-    vertexShader: `${NOISE}\nattribute vec3 aSm; ${V_PARS(k)} varying vec3 vQ; varying float vD;
-      void main(){ vec3 sz=iscale(); vec3 transformed=position; ${shapeGLSL(k)} vCav=0.; vFx=aFx; vGlow=aGlow.rgb; vSz=sz; vQ=transformed*sz+aFx.z*19.;
+    vertexShader: `uniform float uTime; ${NOISE}\nattribute vec3 aSm; ${V_PARS(k)} varying vec3 vQ; varying float vD;
+      void main(){ vec3 sz=iscale(); vec3 transformed=position; ${shapeGLSL(k)} vCav=0.; vFx=aFx; vGlow=aGlow.rgb;${k === 'plank' ? ' transformed+=0.*aCore;' : ''} vSz=sz; vQ=transformed*sz+aFx.z*19.;
       vec4 w=modelMatrix*instanceMatrix*vec4(transformed,1.); vec3 n=normalize(mat3(instanceMatrix)*(aSm/sz)); float d=length(w.xyz-cameraPosition); vD=d;
       w.xyz+=n*clamp(d*.0011,.007,.034)*step(.02,sz.x); gl_Position=projectionMatrix*viewMatrix*w; }`,
     fragmentShader: `${NOISE}\n${DISSOLVE} varying vec4 vFx; varying vec3 vQ; varying float vD; void main(){ if(vFx.x>.001&&dissN(vQ)<vFx.x*1.08) discard;
